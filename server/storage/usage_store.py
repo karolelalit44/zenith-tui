@@ -4,10 +4,6 @@ Replaces the usage half of ``TokenUsageRepository`` (token_usage /
 pricing tables). Per-session rows live in ``sessions/<id>.usage.jsonl``.
 Pricing resolves from ``zenith_catalog.json`` directly, so the separate
 pricing table/seed step disappears (decision D15).
-
-Context-degradation diagnostics were removed entirely (decision D12):
-``record_degradation`` no longer exists and efficiency stats report zero
-waste.
 """
 
 from __future__ import annotations

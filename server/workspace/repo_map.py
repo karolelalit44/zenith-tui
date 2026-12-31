@@ -299,7 +299,8 @@ class RepoMap:
                     references[sym["name"]].add(rel)
         return (dict(defines), dict(references))
 
-    def _rank_files(self, all_files: list[Path], chat_files: list[str] | None = None) -> list[str]:
+    def _rank_files(self, all_files: list[Path]) -> list[str]:
+        """Order files by structural centrality: definitions first, then reach."""
         if not all_files:
             return []
         defines, references = self._build_reference_graph(all_files)
@@ -312,8 +313,6 @@ class RepoMap:
             for name in names_defined:
                 referencing_files = references.get(name, set())
                 score += len(referencing_files) * 0.5
-            if chat_files and rel in chat_files:
-                score *= 3.0
             file_scores[rel] = score
         ranked = sorted(file_scores.items(), key=lambda x: -x[1])
         return [rel for rel, _ in ranked]
@@ -455,16 +454,17 @@ class RepoMap:
     def get_file_count(self) -> int:
         return len(self._iter_files())
 
-    def get_repo_map(
-        self,
-        max_tokens: int = 1024,
-        chat_files: list[str] | None = None,
-        force_refresh: bool = False,
-    ) -> str:
-        if force_refresh:
-            self._file_cache = None
-            self._symbol_cache.clear()
+    def iter_tracked_files(self) -> list[Path]:
+        """The files this map is built from. Public so a caller can cheaply probe
+        whether a previously rendered map is still current."""
+        return self._iter_files()
 
+    def invalidate(self) -> None:
+        """Drop the file listing and parsed symbols so the next render rebuilds."""
+        self._file_cache = None
+        self._symbol_cache.clear()
+
+    def get_repo_map(self, max_tokens: int = 1024) -> str:
         all_files = self._iter_files()
         if not all_files:
             return ""
@@ -479,7 +479,7 @@ class RepoMap:
                 lines.pop()
             return "\n".join(lines)
 
-        ranked_files = self._rank_files(all_files, chat_files)
+        ranked_files = self._rank_files(all_files)
         blocks = self._build_symbol_blocks(ranked_files, max_files=len(ranked_files))
         fitted = self._fit_blocks_to_budget(blocks, base_text, max_tokens)
         if fitted:

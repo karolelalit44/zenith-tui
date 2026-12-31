@@ -74,6 +74,39 @@ def head_tail_trim(text: str, max_chars: int) -> tuple[str, int]:
     return (text[:head] + marker + text[-tail:], omitted)
 
 
+def bound_tool_message(msg: dict, max_output: int) -> int:
+    """Bound one tool-result message's payload to ``max_output``, in place.
+
+    THE single implementation of the digest-or-trim rule. Every compaction pass
+    (in-flight pruning, historical pruning, live-tail compaction) routes through
+    this so the three passes cannot drift again - they previously each carried
+    their own copy and had already diverged.
+
+    Returns the number of characters removed (0 when nothing was compacted), and
+    leaves the message untouched when it is already within budget.
+
+    ``PRESERVE_ON_COMPACT`` tools are never reduced to a digest: a file's text and
+    the task state are the two things the model cannot reconstruct, so they are
+    only ever trimmed.
+    """
+    content = msg.get("content")
+    if not isinstance(content, str):
+        return 0
+    if "digest" in msg and _message_tool_name(msg) not in PRESERVE_ON_COMPACT:
+        msg["content"] = str(msg["digest"])
+        msg["time"] = "compacted"
+        return max(0, len(content) - len(msg["content"]))
+    head, _, rest = content.partition("\n")
+    if not rest:
+        return 0
+    trimmed, _ = head_tail_trim(rest, max_output)
+    if trimmed == rest:
+        return 0
+    msg["content"] = f"{head}\n{trimmed}"
+    msg["time"] = "compacted"
+    return max(0, len(content) - len(msg["content"]))
+
+
 def compact_tool_output(
     output: str, max_output: int = MAX_TOOL_OUTPUT_BASELINE, strip_ansi_codes: bool = True
 ) -> tuple[str, CompactionStats]:
@@ -176,9 +209,13 @@ def prune_inflight_messages(
         if is_tool_message(msg):
             tool_indices.append(i)
 
-    # Protect the latest `keep_latest_tools`
+    # Protect the latest `keep_latest_tools`. The `[:-keep]` slice collapses to
+    # empty when keep == 0, which would protect every result rather than none, so
+    # 0 is special-cased: it means "prune them all".
     to_prune_indices = (
-        set(tool_indices[:-keep_latest_tools]) if len(tool_indices) > keep_latest_tools else set()
+        set(tool_indices[: len(tool_indices) - keep_latest_tools])
+        if keep_latest_tools
+        else set(tool_indices)
     )
 
     pruned_messages: list[dict] = []
@@ -186,28 +223,11 @@ def prune_inflight_messages(
         m = dict(msg)
         content = m.get("content", "")
         if i in to_prune_indices and isinstance(content, str):
-            orig_len = len(content)
-            stats.original_chars += orig_len
-
-            # Never reduce file_read or todo to hollow digests; preserve their
-            # content via head_tail_trim. Decided from the structured tool tag.
-            if "digest" in m and _message_tool_name(m) not in PRESERVE_ON_COMPACT:
-                m["content"] = m["digest"]
-                m["time"] = "compacted"
-                m["is_digested"] = True
-            else:
-                lines = content.split("\n", 1)
-                head = lines[0]
-                rest = lines[1] if len(lines) > 1 else ""
-                trimmed_rest, _ = head_tail_trim(rest, max_output)
-                m["content"] = head + "\n" + trimmed_rest if rest else head
-                m["time"] = "compacted"
-
-            compacted_len = len(m["content"])
-            chars_diff = max(0, orig_len - compacted_len)
+            stats.original_chars += len(content)
+            chars_diff = bound_tool_message(m, max_output)
             stats.chars_removed += chars_diff
             stats.tokens_saved += chars_diff // CHARS_PER_TOKEN
-            stats.compacted_chars += compacted_len
+            stats.compacted_chars += len(m["content"])
             stats.trimmed = True
         else:
             if isinstance(content, str):

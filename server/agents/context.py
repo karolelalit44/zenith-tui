@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +13,10 @@ from server.config.constants import (
     HARD_STOP_USAGE_RATIO,
     LARGE_CONTEXT_WINDOW,
     MIN_OUTPUT_RESERVE_TOKENS,
+    REPO_MAP_MAX_TOKENS,
+    REPO_MAP_MIN_TOKENS,
+    REPO_MAP_STALE_AFTER_SECONDS,
+    REPO_MAP_WINDOW_RATIO,
     SESSION_STATE_MARKER,
     SUMMARY_FRAMING_TOKENS,
 )
@@ -131,6 +136,9 @@ class ContextManager:
         self._last_t0_len = 0
         self._window_estimated = False
         self._repo_map_cache: str | None = None
+        self._repo_map_instance = None
+        self._repo_map_rendered_at: float | None = None
+        self._repo_map_newest_mtime: float = 0.0
 
     def set_aux_tokens(self, tokens: int) -> None:
         self._aux_tokens = max(0, int(tokens))
@@ -153,19 +161,61 @@ class ContextManager:
         if explicit is not None:
             return int(explicit)
         context_window = self._resolve_context_window(model)
-        return min(1024, max(100, int(context_window * 0.05)))
+        derived = int(context_window * REPO_MAP_WINDOW_RATIO)
+        return min(REPO_MAP_MAX_TOKENS, max(REPO_MAP_MIN_TOKENS, derived))
+
+    def _repo_map_is_stale(self) -> bool:
+        """True when the rendered map no longer describes the workspace.
+
+        The agent writes files while it runs, so a map rendered at turn 1 goes
+        stale within the same session. Cheap staleness probe: newest mtime across
+        the tracked catalog, plus a TTL so an edit that preserves mtime ordering
+        still refreshes eventually.
+        """
+        if self._repo_map_cache is None or self._repo_map_rendered_at is None:
+            return False
+        if (time.monotonic() - self._repo_map_rendered_at) >= REPO_MAP_STALE_AFTER_SECONDS:
+            return True
+        try:
+            repo = self._repo_map()
+            newest = max(
+                (p.stat().st_mtime for p in repo.iter_tracked_files()),
+                default=0.0,
+            )
+        except OSError:
+            return False
+        return newest > self._repo_map_newest_mtime
+
+    def _repo_map(self):
+        """One RepoMap per manager, so its parsed symbol graph is reused."""
+        if self._repo_map_instance is None:
+            from server.workspace.repo_map import RepoMap
+
+            self._repo_map_instance = RepoMap(self.config.workspace_root)
+        return self._repo_map_instance
 
     def get_repo_map(self, model: str = "", force_refresh: bool = False) -> str:
         if not getattr(self.config, "repo_map_enabled", True):
             return ""
-        if self._repo_map_cache is not None and not force_refresh:
+        if force_refresh:
+            self._repo_map_cache = None
+        elif self._repo_map_cache is not None and not self._repo_map_is_stale():
             return self._repo_map_cache
-        from server.workspace.repo_map import RepoMap
-
         tokens = self._resolve_repo_map_tokens(model)
-        repo = RepoMap(self.config.workspace_root)
-        self._repo_map_cache = repo.get_repo_map(max_tokens=tokens, force_refresh=force_refresh)
-        return self._repo_map_cache
+        repo = self._repo_map()
+        if force_refresh:
+            repo.invalidate()
+        rendered = repo.get_repo_map(max_tokens=tokens)
+        self._repo_map_cache = rendered
+        self._repo_map_rendered_at = time.monotonic()
+        try:
+            self._repo_map_newest_mtime = max(
+                (p.stat().st_mtime for p in repo.iter_tracked_files()),
+                default=0.0,
+            )
+        except OSError:
+            self._repo_map_newest_mtime = 0.0
+        return rendered
 
     def build_messages(
         self,

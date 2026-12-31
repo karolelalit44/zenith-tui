@@ -840,6 +840,11 @@ class PromptExecutor:
         try:
             history = await self._message_repo.get_by_session(session_id)
             logger.info("History loaded: %d messages for session %s", len(history), session_id)
+            prior_history = (
+                history[:-1]
+                if (history and history[-1].role == "user" and history[-1].content == content)
+                else history
+            )
             plan_context, plan_adopted, plan_model_override = await self._load_plan_context(
                 session_id, mode
             )
@@ -925,7 +930,7 @@ class PromptExecutor:
                 agent.process_prompt(
                     content,
                     session_id,
-                    history,
+                    prior_history,
                     mode,
                     plan_context=plan_context,
                     model_override=None,

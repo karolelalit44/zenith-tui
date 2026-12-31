@@ -3,18 +3,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
-from server.agents.todo_state import reset_todo_state
+from server.agents.todo_state import get_todo_state, reset_todo_state
 from server.config.constants import (
     BUILD_MODE,
     COMPACTION_KEEP_LATEST_TOOLS,
     DEFAULT_FILE_READ_LINES,
-    MAX_ACTIVE_TOOLS_PER_TURN,
+    EXPLORE_TOOL,
     MAX_STEPS_DEFAULT,
     MAX_TOOL_OUTPUT_BASELINE,
     PLAN_MODE,
@@ -60,6 +59,7 @@ from .session_workspace import (
 
 logger = logging.getLogger(__name__)
 
+
 # Stand-in for an assistant turn that carries neither text nor tool calls.
 # Providers (OpenRouter, OpenAI) reject such a turn with "model output must
 # contain either output text or tool calls", so an empty reasoning-only or
@@ -79,13 +79,17 @@ _DEGENERATE_TOKENS = {
     "[tool calls]",
     "[thinking]",
     "[no output]",
+    EMPTY_ASSISTANT_TURN.lower(),
+    "[empty assistant turn]",
+    "empty assistant turn",
 }
-
 
 def _is_degenerate_message(text: str | None) -> bool:
     if not text or not str(text).strip():
         return True
-    return str(text).strip().lower() in _DEGENERATE_TOKENS
+    raw = str(text).strip().lower()
+    cleaned = raw.strip("'\"").rstrip(".")
+    return raw in _DEGENERATE_TOKENS or cleaned in _DEGENERATE_TOKENS
 
 
 def _merge_continuation(prefix: str, continuation: str) -> str:
@@ -355,26 +359,28 @@ class SimpleLoop:
         model = self.provider.model
         mode_config = AGENT_MODES.get(mode)
         allowed_tools = mode_config.allowed_tools if mode_config else None
+        seed_tools = mode_config.seed_tools if mode_config else None
         tool_choice = mode_config.tool_choice if mode_config else "auto"
+        explore_available = (
+            mode == BUILD_MODE
+            and self.tool_registry is not None
+            and self.tool_registry.get(EXPLORE_TOOL) is not None
+        )
 
         sections = default_template_sections(
             mode=mode,
             workspace_root=self.config.workspace_root,
-            max_context_tokens=self.config.max_context_tokens,
         )
         if skills_section:
             sections.append(skills_section)
         system_prompt = "\n\n".join(compose_system_context(sections))
 
-        resolver = SchemaResolver(self.tool_registry, seed=build_mode_tool_seed(allowed_tools))
-        if self.tool_registry and prompt:
-            for tool_name in self.tool_registry.list_tools_for_mode(mode):
-                if len(resolver.active_names()) >= MAX_ACTIVE_TOOLS_PER_TURN:
-                    break
-                if re.search(r"\b" + re.escape(tool_name) + r"\b", prompt, re.IGNORECASE):
-                    resolver.request_tool(tool_name)
+        resolver = SchemaResolver(self.tool_registry, seed=build_mode_tool_seed(seed_tools))
+        if explore_available and seed_tools and EXPLORE_TOOL in seed_tools:
+            resolver.request_tool(EXPLORE_TOOL)
         registered_tools = set(resolver.active_names())
         openai_tools = resolver.openai_tools(mode)
+        self._sync_tool_tokens(resolver, model, mode=mode)
 
         messages = self.context_manager.build_messages(
             history,
@@ -420,6 +426,10 @@ class SimpleLoop:
 
         start_time = time.time()
         iteration = 0
+        # What in-flight pruning removed across the whole turn, reported in the
+        # manifest so the work is visible rather than computed and discarded.
+        inflight_prune_tokens_saved = 0
+        inflight_prune_chars_removed = 0
         # Board lifetime equals request lifetime. Without this the previous
         # request's checklist is still on the board here, so its items drive this
         # turn's nudges and completion reporting, and the client re-pins a
@@ -447,6 +457,7 @@ class SimpleLoop:
         pending_continuation_text = ""
         length_truncated = False
         last_finish_reason: FinishReason = FinishReason.STOP
+        tools_executed_last_iteration = False
 
         def _param_detail(params: dict) -> str:
             if not isinstance(params, dict):
@@ -519,8 +530,11 @@ class SimpleLoop:
                 yield r.warning("Request cancelled", session_id, code="CANCELLED")
                 return
 
-            token_info = self.context_manager.get_token_info(messages, model)
-            if token_info.percent >= self.config.context_compaction_threshold:
+            # One predicate for one threshold. The per-iteration check used to
+            # test only the share of the window while `should_summarize` tested
+            # the share *and* the absolute headroom; on a small window, or at a
+            # high configured threshold, the backstop is the binding condition.
+            if self.context_manager.should_summarize(messages, model):
                 async for ev in self._compact(session_id, history, messages):
                     yield ev
                 messages = self._rebuild(
@@ -540,9 +554,14 @@ class SimpleLoop:
             stream_state = StreamState()
             context_exceeded = False
             turn_errored = False
-            dispatch_messages, _ = prune_inflight_messages(
+            dispatch_messages, prune_stats = prune_inflight_messages(
                 messages, keep_latest_tools=COMPACTION_KEEP_LATEST_TOOLS
             )
+            # Accumulated so the turn can report what in-flight pruning saved
+            # rather than computing five counters per message per step and
+            # throwing them away.
+            inflight_prune_tokens_saved += prune_stats.tokens_saved
+            inflight_prune_chars_removed += prune_stats.chars_removed
             # Sanitize assistant messages that have empty content and no tool_calls.
             # Providers (OpenRouter, OpenAI) reject requests containing such turns
             # with "model output must contain either output text or tool calls".
@@ -583,6 +602,7 @@ class SimpleLoop:
                             promotable.append(_fname)
                 if promotable and resolver.request_tools(promotable):
                     openai_tools = resolver.openai_tools(mode)
+                    self._sync_tool_tokens(resolver, model, mode=mode)
 
                 offered = {
                     (t.get("function") or {}).get("name")
@@ -645,6 +665,7 @@ class SimpleLoop:
                 messages = self._rebuild(
                     history, system_prompt, prompt, model, plan_context, session_id, mode, repo_map
                 )
+                tools_executed_last_iteration = False
                 continue
 
             finish_reason = getattr(self.provider, "_last_finish_reason", FinishReason.STOP)
@@ -713,6 +734,7 @@ class SimpleLoop:
                                 ),
                             }
                         )
+                    tools_executed_last_iteration = False
                     await asyncio.sleep(0)
                     continue
                 else:
@@ -746,6 +768,8 @@ class SimpleLoop:
                 self._last_emitted_message = clean_response
                 current_turn_emitted = True
             if not tool_calls:
+                had_tools_prior = tools_executed_last_iteration
+                tools_executed_last_iteration = False
                 # When the provider explicitly signals tool_calls as the stop
                 # reason but the parser extracted nothing (e.g. streaming race,
                 # malformed argument JSON, or a placeholder tool name), the model
@@ -776,11 +800,12 @@ class SimpleLoop:
                     )
                     continue
 
-                from server.agents.todo_state import get_todo_state
-
                 todo = get_todo_state(session_id)
-                has_active_todos = todo.has_active()
+                has_active_todos = mode != PLAN_MODE and todo.has_active()
 
+                # Bounded nudge only. The model's answer has already been
+                # emitted above, so this can add information but never withhold
+                # what the user asked for.
                 if (
                     has_active_todos
                     and nudges < 2
@@ -803,7 +828,7 @@ class SimpleLoop:
                 # model emit its actual answer or next tool call.
                 if (
                     not current_turn_emitted
-                    and not self._last_emitted_message
+                    and (not self._last_emitted_message or had_tools_prior)
                     and silent_continuations < 2
                 ):
                     silent_continuations += 1
@@ -813,7 +838,12 @@ class SimpleLoop:
                         iteration,
                         silent_continuations,
                     )
-                    messages.append({"role": "assistant", "content": response_text or ""})
+                    content_to_append = (
+                        ""
+                        if _is_degenerate_message(response_text)
+                        else (response_text or "")
+                    )
+                    messages.append({"role": "assistant", "content": content_to_append})
                     messages.append(
                         {
                             "role": "user",
@@ -1092,6 +1122,8 @@ class SimpleLoop:
                     has_rejected_call_this_turn = True
                     continue
 
+                
+
                 if not getattr(self.config, "auto_overwrite", True) and tool_name == "file_write" and target:
                     resolved_p = (Path(self.config.workspace_root) / target).resolve()
                     if resolved_p.is_file() and not tool_params.get("overwrite"):
@@ -1215,6 +1247,7 @@ class SimpleLoop:
 
                     msg_entry["digest"] = format_tool_digest(tool_name, tool_params, result)
                 messages.append(msg_entry)
+            tools_executed_last_iteration = bool(executed_any_call_this_turn)
             if executed_any_call_this_turn or has_rejected_call_this_turn:
                 if turn_had_success:
                     consecutive_failures = 0
@@ -1284,8 +1317,6 @@ class SimpleLoop:
                 if (
                     has_substantive_answer
                 ):
-                    from server.agents.todo_state import get_todo_state
-
                     todo = get_todo_state(session_id)
                     has_active_todos = mode != PLAN_MODE and todo.has_active()
                     if (
@@ -1318,8 +1349,6 @@ class SimpleLoop:
             pending_continuation_text = ""
 
         token_info = self.context_manager.get_token_info(messages, model)
-        from server.agents.todo_state import get_todo_state
-
         todo = get_todo_state(session_id)
         has_pending_todos = mode != PLAN_MODE and todo.has_active()
         has_mutation = bool(created_files or files_edited)
@@ -1334,10 +1363,16 @@ class SimpleLoop:
         # Salvage only for deterministic guards (stall/doom/length), not for
         # incomplete research — that is handled by the emergent nudge above.
         salvaged = False
-        if (stalled or doomed or iteration >= max_steps) and len(
-            (self._last_emitted_message or "").strip()
-        ) < SUMMARY_MIN_CHARS:
-            salvage_reason = "no recent progress" if stalled else "repetition limit"
+        is_silent_stall = bool(silent_continuations >= 2 and not current_turn_emitted)
+        if (stalled or doomed or iteration >= max_steps or is_silent_stall) and (
+            is_silent_stall
+            or len((self._last_emitted_message or "").strip()) < SUMMARY_MIN_CHARS
+        ):
+            salvage_reason = (
+                "no recent progress"
+                if stalled
+                else ("silent model" if is_silent_stall else "repetition limit")
+            )
             async for ev in self._salvage_final_answer(
                 session_id=session_id,
                 messages=messages,
@@ -1347,7 +1382,7 @@ class SimpleLoop:
                 yield ev
             salvaged = True
 
-        is_stalled = bool(stalled or doomed)
+        is_stalled = bool(stalled or doomed or is_silent_stall)
         is_length_truncated = bool(last_finish_reason == FinishReason.LENGTH or length_truncated)
         is_step_limited = bool(iteration >= max_steps)
 
@@ -1433,6 +1468,11 @@ class SimpleLoop:
         }
         if _scan:
             manifest_data["plan_artifacts"] = _scan
+        if inflight_prune_chars_removed > 0:
+            manifest_data["inflight_pruning"] = {
+                "chars_removed": inflight_prune_chars_removed,
+                "tokens_saved": inflight_prune_tokens_saved,
+            }
 
         yield r.turn_manifest(
             manifest_data,
@@ -1476,6 +1516,21 @@ class SimpleLoop:
             return DOOM_LOOP_THRESHOLD
         except Exception:
             return 3
+
+    def _sync_tool_tokens(self, resolver: SchemaResolver, model: str, mode: str = "") -> None:
+        """Fold the offered tool schemas into context occupancy.
+
+        The schema block occupies the context window on every request but is
+        part of no message, so any occupancy measure that counts messages alone
+        is a lower bound — and a lower bound that reads low is one that lets a
+        turn grow past the window instead of compacting in time. It has to be
+        refreshed whenever the offered set changes, which mid-turn means every
+        escalation.
+        """
+        try:
+            self.context_manager.set_aux_tokens(resolver.schema_tokens(model, mode=mode))
+        except Exception as exc:  # measurement must never break a turn
+            logger.debug("Tool-schema token measurement failed for %s: %s", model, exc)
 
     def _replay_write(self, session_id: str, params: dict) -> bool:
         target = params.get("filepath") or params.get("path") or ""

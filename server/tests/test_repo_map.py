@@ -6,7 +6,13 @@ from typing import Any
 import pytest
 
 from server.agents.context import ContextManager
-from server.config.constants import CHARS_PER_TOKEN, DEFAULT_CONTEXT_WINDOW
+from server.config.constants import (
+    CHARS_PER_TOKEN,
+    DEFAULT_CONTEXT_WINDOW,
+    REPO_MAP_MAX_TOKENS,
+    REPO_MAP_MIN_TOKENS,
+    REPO_MAP_STALE_AFTER_SECONDS,
+)
 from server.config.settings import AppSettings
 from server.domain.message import Message
 from server.providers.token_counter import TokenCounter
@@ -245,9 +251,43 @@ def test_repo_map_invalidates_on_file_change(sample_workspace):
     utils.write_text(
         utils.read_text(encoding="utf-8") + "\ndef brand_new():\n pass\n", encoding="utf-8"
     )
-    second = repo.get_repo_map(max_tokens=10000, force_refresh=True)
+    repo.invalidate()
+    second = repo.get_repo_map(max_tokens=10000)
     assert first != second
     assert "brand_new" in second
+
+
+def test_context_manager_repo_map_refreshes_when_the_workspace_changes(sample_workspace):
+    """The agent writes files mid-session; a map frozen at turn 1 is wrong.
+
+    Without a staleness probe the second turn keeps rendering the pre-edit
+    workspace for the rest of the session.
+    """
+    cm = ContextManager(_make_config(sample_workspace))
+    cm.set_aux_tokens(0)
+    first = cm.get_repo_map("test-model")
+    assert first
+
+    # Expire the TTL so the probe does not depend on filesystem mtime resolution.
+    cm._repo_map_rendered_at = cm._repo_map_rendered_at - REPO_MAP_STALE_AFTER_SECONDS - 1.0
+
+    fresh = Path(sample_workspace) / "src" / "brand_new_module.py"
+    fresh.write_text("def added_later():\n    return 1\n", encoding="utf-8")
+
+    second = cm.get_repo_map("test-model")
+    assert second != first
+    assert "brand_new_module" in second
+
+
+def test_context_manager_reuses_one_repo_map_instance(sample_workspace):
+    """One instance per manager, so the parsed symbol graph is not thrown away."""
+    cm = ContextManager(_make_config(sample_workspace))
+    cm.set_aux_tokens(0)
+    cm.get_repo_map("test-model")
+    first_instance = cm._repo_map()
+    cm._repo_map_rendered_at = cm._repo_map_rendered_at - REPO_MAP_STALE_AFTER_SECONDS - 1.0
+    cm.get_repo_map("test-model")
+    assert cm._repo_map() is first_instance
 
 
 def test_auto_repo_map_budget_scales_with_context():
@@ -255,10 +295,21 @@ def test_auto_repo_map_budget_scales_with_context():
         Path("."), max_context_tokens=DEFAULT_CONTEXT_WINDOW, repo_map_tokens=None
     )
     cm = ContextManager(config)
-    assert cm._resolve_repo_map_tokens("test-model") == 1024
+    assert cm._resolve_repo_map_tokens("test-model") == REPO_MAP_MAX_TOKENS
     config = _make_config(Path("."), max_context_tokens=8000, repo_map_tokens=None)
     cm = ContextManager(config)
     assert cm._resolve_repo_map_tokens("test-model") == 400
+    # A window too small to earn the floor still gets the floor.
+    config = _make_config(Path("."), max_context_tokens=1000, repo_map_tokens=None)
+    cm = ContextManager(config)
+    assert cm._resolve_repo_map_tokens("test-model") == REPO_MAP_MIN_TOKENS
+
+
+def test_explicit_repo_map_budget_overrides_the_derived_one():
+    """An explicit config value wins over the window-derived ratio."""
+    config = _make_config(Path("."), max_context_tokens=200_000, repo_map_tokens=777)
+    cm = ContextManager(config)
+    assert cm._resolve_repo_map_tokens("test-model") == 777
 
 
 def test_build_messages_skips_map_when_explicit_empty(sample_workspace):
