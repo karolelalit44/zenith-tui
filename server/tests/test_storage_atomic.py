@@ -371,6 +371,7 @@ class TestCheckpointInline:
         assert latest["snapshot_data"] == {"i": 2}
         # Append-only stream; the FOLD decides latest-wins.
         path = session_store_mod.locate(home, s.id)
+        assert path is not None
         cps = [r["id"] for r in read_jsonl(path) if r.get("t") == "checkpoint"]
         assert latest["id"] == cps[-1]
 
@@ -577,3 +578,54 @@ class TestProfileStore:
         assert [h.content for h in history] == ["m2", "m3"]
         md = await srepo.get_metadata(s.id)
         assert md == {"summary": "folded"}
+
+    async def test_compaction_archives_deleted_prefix(
+        self, temp_dir: Path, monkeypatch
+    ):
+        home = StorageHome(temp_dir)
+        ensure_materialized(home)
+        monkeypatch.setenv("ZENITH_HOME", str(temp_dir))
+        srepo = FileSessionRepository(home)
+        mrepo = FileMessageRepository(home)
+        session = await srepo.create(Session(id="sess-compaction-archive", title="archive"))
+        ids = []
+        for i in range(4):
+            message = await mrepo.append(
+                Message(session_id=session.id, role="user", content=f"archived-{i}", token_count=i)
+            )
+            ids.append(message.id)
+
+        deleted = await mrepo.compact_history(
+            session.id,
+            metadata={"summary": "preserve the old prefix"},
+            delete_ids=ids[:2],
+        )
+
+        assert deleted == 2
+        assert [message.content for message in await mrepo.get_by_session(session.id)] == [
+            "archived-2",
+            "archived-3",
+        ]
+        archives = await mrepo.get_compaction_archives(session.id)
+        assert len(archives) == 1
+        assert archives[0]["summary"] == "preserve the old prefix"
+        assert [message["content"] for message in archives[0]["messages"]] == [
+            "archived-0",
+            "archived-1",
+        ]
+
+        from server.toolkit.registry import current_tool_session_id
+        from server.toolkit.tools.context_retrieve import ContextRetrieveTool
+
+        token = current_tool_session_id.set(session.id)
+        try:
+            result = await ContextRetrieveTool().execute(
+                {"query": "archived-0", "limit": 5},
+                str(temp_dir),
+            )
+        finally:
+            current_tool_session_id.reset(token)
+
+        assert result.success
+        assert "archived-0" in result.output
+        assert result.metadata["matches"] == 1

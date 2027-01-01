@@ -28,6 +28,11 @@ from server.domain.events import Event, EventKind
 from server.domain.message import Message
 from server.providers import responder as r
 from server.providers.base import BaseProvider
+from server.sessions.child import (
+    add_crewmate_parent_usage,
+    create_crewmate_child_session,
+    settle_crewmate_child_session,
+)
 from server.toolkit.registry import ToolRegistry
 
 from .agent_definition import AgentDefinition
@@ -45,8 +50,6 @@ logger = logging.getLogger(__name__)
 
 MAX_DELEGATION_DEPTH = 1
 MAX_CHILDREN_PER_RUN = 1
-# Routed missions get the 'deep' budget: free/mini models reason slowly, and
-# the 2026-08-26 incident showed 120s cancelling real investigations.
 AGENT_TIMEOUT_SECONDS = 150
 CREWMATE_CONTEXT_BUDGET_TOKENS = 64_000
 DELEGATION_CACHE_TTL_SECONDS = 300
@@ -68,7 +71,6 @@ def crewmate_id(definition_id: str, task_id: str) -> str:
     """
     return f"{definition_id}:{task_id[:8]}"
 
-# AgentResult.status -> TUI CrewmateStatus
 CREWMATE_STATUS_BY_RESULT = {
     "completed": "completed",
     "failed": "failed",
@@ -94,7 +96,6 @@ class RepositoryIntelligenceCache:
         if age > self._ttl_seconds:
             del self._store[signature]
             return None
-        # Copy on read: callers must never mutate shared cached intelligence.
         return result.model_copy(deep=True)
 
     def put(self, signature: str, result: AgentResult) -> None:
@@ -137,9 +138,6 @@ class CaptainOrchestrator:
         self.children_spawned = 0
         self._in_flight = False
 
-    # ------------------------------------------------------------------ #
-    # event builders                                                      #
-    # ------------------------------------------------------------------ #
 
     @staticmethod
     def _orchestration_event(
@@ -195,9 +193,6 @@ class CaptainOrchestrator:
         return Event(
             kind=EventKind.CREWMATE_SPAWNED,
             data={
-                # Same composite crewmate id as _crewmate(): lifecycle events and
-                # the captain_orchestration crewmates list must key on one id or
-                # the frontend folds them into duplicate phantom rows.
                 "crewmate_id": crewmate_id(definition.id, task.task_id),
                 "name": definition.name,
                 "role": definition.role,
@@ -221,9 +216,6 @@ class CaptainOrchestrator:
             },
         )
 
-    # ------------------------------------------------------------------ #
-    # delegation pathway                                                  #
-    # ------------------------------------------------------------------ #
 
     async def investigate(
         self,
@@ -272,11 +264,8 @@ class CaptainOrchestrator:
             parent_task_id=parent_task_id,
             depth=depth + 1,
         )
-        # Local is `cm_id`, not `crewmate_id`, so it cannot shadow the
-        # module-level crewmate_id() builder used elsewhere in this file.
         cm_id = crewmate_id(definition.id, task.task_id)
 
-        # ---- duplicate detection --------------------------------------- #
         signature = task_signature(content, definition.id, parent_session_id)
         cached = self.cache.get(signature)
         if cached is not None:
@@ -327,12 +316,10 @@ class CaptainOrchestrator:
             )
             return
 
-        # Structural guarantee of MAX_CHILDREN_PER_RUN: exactly one child
-        # session is created per run, below, and crewmate max_crewmates == 0.
         self._in_flight = True
         self.children_spawned = 0
+        child_session_id: str | None = None
         try:
-            # ---- thinking ------------------------------------------------ #
             timeline: list[dict] = [_timeline_entry(f"Objective received: {content}", "info")]
             yield self._orchestration_event(
                 parent_session_id,
@@ -342,7 +329,6 @@ class CaptainOrchestrator:
                 active_step="thinking",
             )
 
-            # ---- delegating ---------------------------------------------- #
             plan_item = {
                 "id": task.task_id[:8],
                 "title": content[:ACTIVITY_MAX_CHARS],
@@ -362,13 +348,14 @@ class CaptainOrchestrator:
             )
             yield self._spawned_event(definition, task)
 
-            # ---- child session ------------------------------------------- #
-            child_session_id = await self._create_child_session(parent_session_id)
+            child_session_id = await create_crewmate_child_session(
+                parent_session_id,
+                self._session_repo,
+            )
             task.child_session_id = child_session_id
             self.children_spawned += 1
             register_crewmate_guard(self._tool_registry)
 
-            # ---- working ------------------------------------------------- #
             run = CrewmateRun()
             child_events: list[Event] = []
             working_emitted = 0
@@ -415,8 +402,6 @@ class CaptainOrchestrator:
             except TimeoutError:
                 timed_out = True
             except asyncio.CancelledError:
-                # Mark, then re-raise: the executor's cancellation path owns
-                # the interrupt warning and terminal semantics.
                 self.last_result = AgentResult(
                     task_id=task.task_id,
                     agent_id=definition.id,
@@ -425,9 +410,15 @@ class CaptainOrchestrator:
                     metrics=_metrics_from(run),
                     error="Cancelled by user.",
                 )
+                if child_session_id:
+                    await self._persist(
+                        parent_session_id,
+                        child_session_id,
+                        self.last_result,
+                        child_events,
+                    )
                 raise
 
-            # ---- assemble ------------------------------------------------ #
             if timed_out:
                 result = assemble_result(
                     task,
@@ -436,12 +427,6 @@ class CaptainOrchestrator:
                     status="timed_out",
                     error=f"Investigation exceeded {resolved_timeout}s timeout.",
                 )
-                # Publish the fallback result BEFORE the salvage call: the outer
-                # explore hard-cap can cancel the salvage completion mid-flight
-                # (provider completions run ~40-75s), and if last_result is still
-                # None the tool reports a content-free "no result". Setting it
-                # first guarantees the parent always gets an actionable
-                # timed-out report even if salvage is interrupted.
                 self.last_result = result
                 salvaged = await self._salvage_child_summary(
                     provider=self._provider,
@@ -453,17 +438,8 @@ class CaptainOrchestrator:
                         "Mission hit the time budget mid-investigation; "
                         "summary above is best-effort from gathered evidence."
                     )
-                    # Surface the caveat next to the report so every consumer of
-                    # `summary` (crewmate card, success message, timeline) sees
-                    # the report is best-effort, not just the unverified[] field.
                     result.summary = f"{salvaged}\n\n{caveat}"
                     result.unverified = [caveat] + list(result.unverified)
-                    # A timed-out mission whose salvage produced a real report
-                    # is NOT a failed mission: it delivered the deliverable.
-                    # Marking it completed makes the TUI show "✔ completed/100%"
-                    # (instead of the self-contradictory "✗ Orchestration Failed
-                    # while a crafted report was delivered") while the unverified
-                    # note above keeps the caveat visible.
                     result.status = "completed"
             elif run.last_error:
                 result = assemble_result(
@@ -477,13 +453,10 @@ class CaptainOrchestrator:
                 result = assemble_result(task, definition, run)
             self.last_result = result
 
-            # ---- persist ------------------------------------------------- #
             await self._persist(parent_session_id, child_session_id, result, child_events)
 
-            # ---- cache --------------------------------------------------- #
             self.cache.put(signature, result.model_copy(update={"status": "completed"}))
 
-            # ---- complete ------------------------------------------------ #
             crewmate_status = CREWMATE_STATUS_BY_RESULT.get(result.status, "failed")
             ok = result.status == "completed"
             plan_item["status"] = "completed" if ok else "failed"
@@ -540,11 +513,13 @@ class CaptainOrchestrator:
             )
             yield success_event
         finally:
+            if child_session_id:
+                await settle_crewmate_child_session(
+                    child_session_id,
+                    self._session_repo,
+                )
             self._in_flight = False
 
-    # ------------------------------------------------------------------ #
-    # helpers                                                             #
-    # ------------------------------------------------------------------ #
 
     @staticmethod
     async def _salvage_child_summary(
@@ -572,15 +547,6 @@ class CaptainOrchestrator:
                 break
         if not evidence:
             return ""
-        # A "completed" label must not be granted from unanchored model notes:
-        # at least one concrete tool result (file read, search, ...) must back
-        # the report.
-        #
-        # Notes-only evidence still gets a report, explicitly marked unverified.
-        # Suppressing it entirely re-created the very failure this pass exists to
-        # prevent — a timed-out mission reporting nothing at all — and the
-        # anchoring rule is better served by labelling the output than by
-        # discarding it.
         unanchored = tool_evidence == 0
         if unanchored:
             logger.info(
@@ -609,9 +575,6 @@ class CaptainOrchestrator:
             async with asyncio.timeout(ZENITH_SALVAGE_TIMEOUT):
                 raw = await provider.complete([{"role": "user", "content": prompt}])
         except Exception as e:
-            # %r, not %s: asyncio.TimeoutError stringifies to "" and the old
-            # "%s" form emitted a context-free "failed: " line (seen in prod
-            # logs). Keep objective + evidence size so the line is actionable.
             logger.warning(
                 "Timeout salvage completion failed objective=%.80s evidence_events=%d error=%r",
                 objective,
@@ -623,48 +586,8 @@ class CaptainOrchestrator:
         if len(text) < 40:
             return ""
         if unanchored:
-            # Prefix rather than trust the model to self-label: the label is what
-            # tells the captain this report has no tool output behind it.
             return f"[UNVERIFIED — notes only, no tool output gathered]\n{text}"
         return text
-
-    async def _create_child_session(self, parent_id: str) -> str:
-        """Isolated child session (CrewmateLoop pattern)."""
-        if not self._session_repo:
-            import uuid
-
-            return str(uuid.uuid4())
-        try:
-            parent = await self._session_repo.get(parent_id)
-            if not parent:
-                import uuid
-
-                return str(uuid.uuid4())
-            from server.domain.session import Session
-
-            child = Session(
-                title=f"crewmate-{parent.title}",
-                mode=parent.mode,
-                parent_session_id=parent_id,
-                workspace_root=parent.workspace_root,
-                provider=parent.provider,
-                model=parent.model,
-            )
-            created = await self._session_repo.create(child)
-            parent.add_child(created.id)
-            await self._session_repo.update(parent)
-            logger.info(
-                "Crewmate child session %s -> %s (parent %s)",
-                created.id,
-                child.title,
-                parent_id,
-            )
-            return created.id
-        except Exception as exc:
-            logger.warning("Failed to create crewmate child session: %s", exc)
-            import uuid
-
-            return str(uuid.uuid4())
 
     async def _persist(
         self,
@@ -685,15 +608,11 @@ class CaptainOrchestrator:
                 await self._message_repo.create(assistant_msg)
         except Exception:
             logger.exception("Failed to persist crewmate child message")
-        try:
-            if self._session_repo:
-                parent = await self._session_repo.get(parent_session_id)
-                if parent:
-                    parent.total_tokens += result.metrics.tokens_used
-                    parent.message_count += 1
-                    await self._session_repo.update(parent)
-        except Exception:
-            logger.warning("Failed to update parent token totals after crewmate run")
+        await add_crewmate_parent_usage(
+            parent_session_id,
+            self._session_repo,
+            tokens=result.metrics.tokens_used,
+        )
 
     @staticmethod
     def _activity_from(event: Event) -> str:

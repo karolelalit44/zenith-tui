@@ -15,11 +15,6 @@ interface ProviderPickerProps {
   onClose: () => void;
 }
 
-/**
- * Shared provider selector. Both keyboard navigation and search resolve to the
- * same ProviderPickerSelection value and the same onSelect handler, so there is
- * exactly one selection path (defaults, search, keyboard, mouse).
- */
 export const ProviderPicker: React.FC<ProviderPickerProps> = ({ providers, onSelect, onClose }) => {
   const options = useMemo<SearchListOption<ProviderPickerSelection>[]>(() => {
     const list: SearchListOption<ProviderPickerSelection>[] = [];

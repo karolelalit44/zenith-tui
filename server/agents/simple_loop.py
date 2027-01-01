@@ -46,7 +46,7 @@ from ..toolkit.executor import (
 from .compaction import compact_tool_output, prune_inflight_messages
 from .context import ContextManager
 from .llm_stream import StreamState, stream_completion
-from .prompts import compose_system_context, default_template_sections
+from .prompts import PromptSection, compose_system_context, default_template_sections
 from .run_state import _activity_label
 from .session_workspace import (
     evict_file_cache,
@@ -60,19 +60,8 @@ from .session_workspace import (
 logger = logging.getLogger(__name__)
 
 
-# Stand-in for an assistant turn that carries neither text nor tool calls.
-# Providers (OpenRouter, OpenAI) reject such a turn with "model output must
-# contain either output text or tool calls", so an empty reasoning-only or
-# dup-skipped turn is replaced by this before dispatch.
-#
-# Deliberately NOT "...": a bare ellipsis is a legitimate terse model answer, and
-# listing it as the sanitizer's own output value in _DEGENERATE_TOKENS meant a
-# model that answered with an ellipsis had its answer silently dropped.
 EMPTY_ASSISTANT_TURN = "[empty assistant turn]"
 
-# Shortest boundary repetition treated as a real overlap when stitching a
-# length-truncated answer to its continuation. Below this a match is far more
-# likely to be coincidence than repetition.
 _MIN_CONTINUATION_OVERLAP = 4
 
 _DEGENERATE_TOKENS = {
@@ -92,6 +81,25 @@ def _is_degenerate_message(text: str | None) -> bool:
     return raw in _DEGENERATE_TOKENS or cleaned in _DEGENERATE_TOKENS
 
 
+def _params_label(params: dict | str = "", tool_name: str = "") -> str:
+    if isinstance(params, str):
+        params_dict = tool_name if isinstance(tool_name, dict) else {}
+    else:
+        params_dict = params
+    if not params_dict:
+        return ""
+    if "tool_name" in params_dict and len(params_dict) == 1:
+        return str(params_dict["tool_name"])
+    for key in ("command", "path", "filepath", "pattern", "query", "url"):
+        val = params_dict.get(key)
+        if val is not None and str(val).strip():
+            value = str(val).strip()
+            if len(value) > 48:
+                value = value[:48]
+            return f"{key}={value}"
+    return ""
+
+
 def _merge_continuation(prefix: str, continuation: str) -> str:
     """Merge a continuation string into a prefix, trimming any overlapping boundary repetition."""
     if not prefix:
@@ -99,10 +107,6 @@ def _merge_continuation(prefix: str, continuation: str) -> str:
     if not continuation:
         return prefix
     max_k = min(len(prefix), len(continuation), 200)
-    # Test every overlap length, shortest included: a provider that repeats only
-    # a few characters at the seam used to fall through to verbatim concatenation
-    # and duplicate that fragment in the user's answer. The floor of 4 keeps a
-    # coincidental single character match from eating real text.
     for k in range(max_k, _MIN_CONTINUATION_OVERLAP - 1, -1):
         if prefix.endswith(continuation[:k]):
             return prefix + continuation[k:]
@@ -191,6 +195,37 @@ def _todo_nudge_text(active_tasks: list[Any]) -> str:
     )
 
 
+def _append_todo_nudge(
+    messages: list[dict],
+    active_tasks: list[Any],
+    nudges: int,
+) -> int:
+    if nudges >= 2:
+        return nudges
+    messages.append(
+        {
+            "role": "user",
+            "content": (
+                _todo_nudge_text(active_tasks)
+                if active_tasks
+                else "Please proceed with the next step or task."
+            ),
+        }
+    )
+    return nudges + 1
+
+
+def _plan_artifact_scan(root: Path) -> dict:
+    present = [name for name in ("plan.md", "todo.md") if (root / name).is_file()]
+    missing = [name for name in ("plan.md", "todo.md") if name not in present]
+    return {
+        "present": present,
+        "missing": missing,
+        "plan_md": "plan.md" in present,
+        "todo_md": "todo.md" in present,
+    }
+
+
 class SimpleLoop:
     """A minimal, emergent-termination turn loop.
     """
@@ -266,9 +301,6 @@ class SimpleLoop:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            # %r, not %s: asyncio.TimeoutError stringifies to "" so the old
-            # "%s" form produced a context-free "Salvage completion failed ()"
-            # line in prod logs.
             logger.warning("Salvage completion failed (%r); using deterministic digest", e)
         else:
             raw = (result or "").strip()
@@ -358,7 +390,6 @@ class SimpleLoop:
     ) -> AsyncIterator[Event]:
         model = self.provider.model
         mode_config = AGENT_MODES.get(mode)
-        allowed_tools = mode_config.allowed_tools if mode_config else None
         seed_tools = mode_config.seed_tools if mode_config else None
         tool_choice = mode_config.tool_choice if mode_config else "auto"
         explore_available = (
@@ -372,7 +403,7 @@ class SimpleLoop:
             workspace_root=self.config.workspace_root,
         )
         if skills_section:
-            sections.append(skills_section)
+            sections.append(PromptSection("skills", skills_section))
         system_prompt = "\n\n".join(compose_system_context(sections))
 
         resolver = SchemaResolver(self.tool_registry, seed=build_mode_tool_seed(seed_tools))
@@ -424,17 +455,10 @@ class SimpleLoop:
             )
             return
 
-        start_time = time.time()
+        start_time = time.monotonic()
         iteration = 0
-        # What in-flight pruning removed across the whole turn, reported in the
-        # manifest so the work is visible rather than computed and discarded.
         inflight_prune_tokens_saved = 0
         inflight_prune_chars_removed = 0
-        # Board lifetime equals request lifetime. Without this the previous
-        # request's checklist is still on the board here, so its items drive this
-        # turn's nudges and completion reporting, and the client re-pins a
-        # finished board above the composer. A session that spans requests
-        # re-establishes its checklist with an explicit todo call.
         reset_todo_state(session_id)
         created_files: set[str] = set()
         files_edited: list[str] = []
@@ -469,9 +493,6 @@ class SimpleLoop:
                     return flat[:48] + ("\u2026" if len(flat) > 48 else "")
             return ""
 
-        # Progress must only ever advance: adding a new *active* step grows the
-        # step count while the done count is unchanged, which naively regressed
-        # the percent (a mid-run "96%" snapping back to "92%" in the TUI).
         last_progress_pct = 0
 
         def _progress_percent(done: int, total: int) -> int:
@@ -530,10 +551,6 @@ class SimpleLoop:
                 yield r.warning("Request cancelled", session_id, code="CANCELLED")
                 return
 
-            # One predicate for one threshold. The per-iteration check used to
-            # test only the share of the window while `should_summarize` tested
-            # the share *and* the absolute headroom; on a small window, or at a
-            # high configured threshold, the backstop is the binding condition.
             if self.context_manager.should_summarize(messages, model):
                 async for ev in self._compact(session_id, history, messages):
                     yield ev
@@ -557,17 +574,8 @@ class SimpleLoop:
             dispatch_messages, prune_stats = prune_inflight_messages(
                 messages, keep_latest_tools=COMPACTION_KEEP_LATEST_TOOLS
             )
-            # Accumulated so the turn can report what in-flight pruning saved
-            # rather than computing five counters per message per step and
-            # throwing them away.
             inflight_prune_tokens_saved += prune_stats.tokens_saved
             inflight_prune_chars_removed += prune_stats.chars_removed
-            # Sanitize assistant messages that have empty content and no tool_calls.
-            # Providers (OpenRouter, OpenAI) reject requests containing such turns
-            # with "model output must contain either output text or tool calls".
-            # These arise from reasoning-only turns, rate-limit retry truncations,
-            # or iterations where the assistant turn was dup-skipped. Replace with
-            # a minimal placeholder that preserves the conversation structure.
             sanitized_dispatch = []
             for _msg in dispatch_messages:
                 if (
@@ -581,18 +589,6 @@ class SimpleLoop:
                 else:
                     sanitized_dispatch.append(_msg)
             dispatch_messages = sanitized_dispatch
-            # G5: a dispatched history must never reference a tool that is not
-            # in the offered function list. Strict providers validate the
-            # request against that list and reject the whole turn before any
-            # post-parse escalation could run, so a name that has gone missing
-            # (tool removed, mode switched, session resumed against an older
-            # catalog) kills the turn outright.
-            #
-            # Two cases, both handled:
-            #   1. The tool IS available for this mode but was not seeded yet —
-            #      promote it into the active set and keep the history intact.
-            #   2. The tool is NOT available at all — no promotion can save it,
-            #      so the dangling tool_call is stripped from the history.
             if self.tool_registry and resolver:
                 mode_available = set(self.tool_registry.list_tools_for_mode(mode))
                 promotable: list[str] = []
@@ -604,12 +600,12 @@ class SimpleLoop:
                     openai_tools = resolver.openai_tools(mode)
                     self._sync_tool_tokens(resolver, model, mode=mode)
 
-                offered = {
+                offered_names = {
                     (t.get("function") or {}).get("name")
                     for t in (openai_tools or [])
                     if isinstance(t, dict)
                 }
-                offered.discard(None)
+                offered = {name for name in offered_names if isinstance(name, str)}
                 if offered:
                     stripped = _strip_unoffered_tool_calls(dispatch_messages, offered)
                     if stripped is not None:
@@ -688,8 +684,6 @@ class SimpleLoop:
                         )
                     )
                 )
-                # Complete text-parsed tool calls are not partial — execute them
-                # normally instead of discarding and re-prompting.
                 if tool_calls and not has_partial_tool:
                     pass
                 elif length_continuations < 5:
@@ -770,12 +764,6 @@ class SimpleLoop:
             if not tool_calls:
                 had_tools_prior = tools_executed_last_iteration
                 tools_executed_last_iteration = False
-                # When the provider explicitly signals tool_calls as the stop
-                # reason but the parser extracted nothing (e.g. streaming race,
-                # malformed argument JSON, or a placeholder tool name), the model
-                # intended to use a tool. Stopping here would silently swallow the
-                # intent and produce a half-answer. Instead, append what we have
-                # and continue so the model gets another chance to emit the call.
                 if finish_reason == FinishReason.TOOL_CALLS:
                     logger.warning(
                         "finish_reason=tool_calls but no tool calls parsed for session %s "
@@ -803,29 +791,16 @@ class SimpleLoop:
                 todo = get_todo_state(session_id)
                 has_active_todos = mode != PLAN_MODE and todo.has_active()
 
-                # Bounded nudge only. The model's answer has already been
-                # emitted above, so this can add information but never withhold
-                # what the user asked for.
                 if (
                     has_active_todos
                     and nudges < 2
                     and iteration < max_steps - 1
                 ):
-                    nudges += 1
                     active_tasks = todo.active()
-                    if active_tasks:
-                        nudge_content = _todo_nudge_text(active_tasks)
-                    else:
-                        nudge_content = "Please proceed with the next step or task."
                     messages.append({"role": "assistant", "content": response_text or ""})
-                    messages.append({"role": "user", "content": nudge_content})
+                    nudges = _append_todo_nudge(messages, active_tasks, nudges)
                     continue
 
-                # Silent no-tool turn: the model ended with no tool call AND
-                # produced no message text (e.g. a reasoning-only trailer from
-                # a reason-then-act model). That is NOT a final answer — the
-                # user would receive nothing. Bounded continuation lets the
-                # model emit its actual answer or next tool call.
                 if (
                     not current_turn_emitted
                     and (not self._last_emitted_message or had_tools_prior)
@@ -858,10 +833,10 @@ class SimpleLoop:
 
                 break  # emergent stop — purely model-dependent: no tool_calls => final answer (Pi Codex OpenCode invariant)
 
-            mode_available: set[str] = set()
+            retry_mode_available: set[str] = set()
             blocked: list[str] = []
             if self.tool_registry:
-                mode_available = set(self.tool_registry.list_tools_for_mode(mode))
+                retry_mode_available = set(self.tool_registry.list_tools_for_mode(mode))
                 escalate: list[str] = []
                 kept_calls: list[dict] = []
                 for tc in tool_calls:
@@ -869,22 +844,16 @@ class SimpleLoop:
                     if not t_name:
                         continue
                     if (
-                        t_name not in mode_available
+                        t_name not in retry_mode_available
                         and self.tool_registry.get(t_name) is not None
                     ):
-                        # Registered, but not usable in the current mode.
-                        # Surface it instead of silently promoting a schema
-                        # that can never execute.
                         blocked.append(t_name)
                         continue
                     kept_calls.append(tc)
                     escalate.append(t_name)
                     if t_name == "get_tool_definition":
                         requested = (tc.get("params") or {}).get("tool_name")
-                        # Only auto-promote tools the current mode actually
-                        # permits; a mode-restricted schema would be filtered out
-                        # of the delivered schemas anyway (G2).
-                        if requested and requested in mode_available:
+                        if requested and requested in retry_mode_available:
                             escalate.append(requested)
                 tool_calls = kept_calls
                 if blocked:
@@ -895,23 +864,18 @@ class SimpleLoop:
                         code="MODE_RESTRICTED",
                     )
                 if not tool_calls:
-                    # Every call this turn was mode-blocked (or empty): record
-                    # the assistant content, feed the rejection notice back so
-                    # the model knows why nothing ran, then continue.
                     messages.append({"role": "assistant", "content": response_text or ""})
                     if blocked:
                         messages.append({"role": "user", "content": (
                             f"[Tool rejected] {', '.join(sorted(set(blocked)))} is not available in "
                             f"'{mode}' mode. Available tools for {mode}: "
-                            f"{', '.join(sorted(mode_available))}."
+                            f"{', '.join(sorted(retry_mode_available))}."
                         )})
                     stall_count += 1
                     if stall_count >= 2:
                         stalled = True
                         break
                     continue
-                # Batch-escalate every legitimate call at once so FIFO eviction
-                # can never strand one tool of a multi-call turn (G3).
                 resolver.request_tools(escalate)
             registered_tools = set(resolver.active_names())
             openai_tools = resolver.openai_tools(mode)
@@ -942,12 +906,10 @@ class SimpleLoop:
                 continue
 
             messages.append({"role": "assistant", "content": response_text or ""})
-            # Surface mode-restricted calls now that the assistant content has
-            # been recorded, preserving assistant -> user ordering.
             if blocked:
                 available = (
-                    ', '.join(sorted(mode_available))
-                    if mode_available
+                    ', '.join(sorted(retry_mode_available))
+                    if retry_mode_available
                     else 'none (tool registry unavailable)'
                 )
                 messages.append({"role": "user", "content": (
@@ -973,8 +935,6 @@ class SimpleLoop:
                 )
 
                 if is_dup and has_substantive_answer:
-                    from .loop import _params_label
-
                     label = _params_label(tool_params, tool_name)
                     tag = f"{tool_name}({label})" if label else tool_name
                     skipped_dup_calls.append(tag)
@@ -996,13 +956,6 @@ class SimpleLoop:
                     doomed = True
                     break
 
-                # file_read dedup runs BEFORE the silent is_dup-continue. A read
-                # whose range is already covered this session (exact duplicate or
-                # overlapping) is served straight from the read cache. Transparent
-                # to the user (a normal tool_result fires) — only the LLM sees a
-                # compact notice. This is what keeps the turn alive: an exact-duplicate
-                # re-read of an unchanged file no longer terminates the turn early via
-                # the "is_dup and has_substantive_answer" silent-skip path below.
                 if tool_name == "file_read":
                     read_path = tool_params.get("path", "")
                     read_offset = max(0, int(tool_params.get("offset", 0) or 0))
@@ -1068,14 +1021,9 @@ class SimpleLoop:
                                 )
                                 continue
                         if stat is not None:
-                            # Cache miss or stale: the file may have changed since the last
-                            # read. Force execution even if is_dup is set — the LLM must be
-                            # able to read files it just edited.
                             is_dup = False
 
                 if is_dup:
-                    from .loop import _params_label
-
                     prev_success = executed_call_status.get(sig, True)
                     label = _params_label(tool_params, tool_name)
                     tag = f"{tool_name}({label}) [failed]" if not prev_success else (f"{tool_name}({label})" if label else tool_name)
@@ -1108,9 +1056,6 @@ class SimpleLoop:
 
                 target = tool_params.get("filepath") or tool_params.get("path") or ""
 
-                # Normalize both the check target and created_files keys to
-                # resolved absolute paths so "./src/foo.py" and "src/foo.py"
-                # cannot bypass the in-turn rewrite block.
                 if target:
                     target_abs = str((Path(self.config.workspace_root) / target).resolve())
                 else:
@@ -1145,8 +1090,18 @@ class SimpleLoop:
                 detail = _param_detail(tool_params)
                 yield _emit_progress_running(tool_name, detail)
                 yield r.tool_call(tool_name, tool_params, session_id)
+                tool_registry = self.tool_registry
+                if tool_registry is None:
+                    yield r.error(
+                        "Tool registry unavailable",
+                        session_id,
+                        code="TOOL_REGISTRY_UNAVAILABLE",
+                        recoverable=False,
+                    )
+                    has_rejected_call_this_turn = True
+                    continue
                 result, duration_ms = await execute_tool(
-                    self.tool_registry,
+                    tool_registry,
                     tool_name,
                     tool_params,
                     self.config.workspace_root,
@@ -1236,9 +1191,6 @@ class SimpleLoop:
                 msg_entry: dict[str, Any] = {
                     "role": "user",
                     "content": content,
-                    # Structured tag so compaction can tell what produced this
-                    # message without parsing the human-readable "[Tool: ...]"
-                    # prefix. The prefix stays display text only.
                     "tool_name": tool_name,
                     "salvage_digest": f"{tool_name}: {'ok' if result.success else 'error'}",
                 }
@@ -1267,15 +1219,6 @@ class SimpleLoop:
             if not executed_any_call_this_turn:
                 if has_rejected_call_this_turn:
                     continue
-                # When the provider signals finish_reason=TOOL_CALLS, valid calls
-                # were parsed, but every one was silently skipped as a duplicate,
-                # the model is stuck re-deriving work already in the history. A
-                # short transitional message ("I'll investigate…") must not be
-                # treated as a final answer in this case — count it as a stall and
-                # let the model try again with a reminder.
-                # Note: this does NOT apply when finish_reason=STOP (text-parsed
-                # tool calls), which is the AC-1 case where a real answer + a stray
-                # dup should still produce a clean emergent stop.
                 if finish_reason == FinishReason.TOOL_CALLS and valid_calls:
                     logger.info(
                         "All %d valid tool call(s) silently dup-skipped with "
@@ -1324,13 +1267,8 @@ class SimpleLoop:
                         and nudges < 2
                         and iteration < max_steps - 1
                     ):
-                        nudges += 1
                         active_tasks = todo.active()
-                        if active_tasks:
-                            nudge_content = _todo_nudge_text(active_tasks)
-                        else:
-                            nudge_content = "Please proceed with the next step or task."
-                        messages.append({"role": "user", "content": nudge_content})
+                        nudges = _append_todo_nudge(messages, active_tasks, nudges)
                         continue
                     break
                 stall_count += 1
@@ -1353,15 +1291,10 @@ class SimpleLoop:
         has_pending_todos = mode != PLAN_MODE and todo.has_active()
         has_mutation = bool(created_files or files_edited)
         has_file_work = has_mutation
-        # Purely model-dependent completion: no hard-coded length/mutation/citation
-        # checks — harness is thin deterministic executor around emergent model signal
-        # (Pi Codex OpenCode invariant: continue iff tool_calls present).
         substantive_answer = bool(
             self._last_emitted_message
             and len(self._last_emitted_message.strip()) >= SUMMARY_MIN_CHARS
         )
-        # Salvage only for deterministic guards (stall/doom/length), not for
-        # incomplete research — that is handled by the emergent nudge above.
         salvaged = False
         is_silent_stall = bool(silent_continuations >= 2 and not current_turn_emitted)
         if (stalled or doomed or iteration >= max_steps or is_silent_stall) and (
@@ -1386,9 +1319,6 @@ class SimpleLoop:
         is_length_truncated = bool(last_finish_reason == FinishReason.LENGTH or length_truncated)
         is_step_limited = bool(iteration >= max_steps)
 
-        # Honest turn completion — purely model-dependent, thin harness:
-        # Completed iff model finished without deterministic guard violation.
-        # No hard-coded has_mutation/has_todo_success/substantive length check.
         if is_length_truncated or is_stalled or has_pending_todos or is_step_limited:
             completed = False
         else:
@@ -1409,22 +1339,11 @@ class SimpleLoop:
         else:
             message = "Turn finished"
 
-        _scan = None
+        _scan: dict[str, Any] | None = None
         if mode == PLAN_MODE:
             root = Path(self.config.workspace_root or ".")
-            plan_exists = (root / "plan.md").is_file()
-            todo_exists = (root / "todo.md").is_file()
-            missing = []
-            if not plan_exists:
-                missing.append("plan.md")
-            if not todo_exists:
-                missing.append("todo.md")
-            _scan = {
-                "present": [p for p in ("plan.md", "todo.md") if (root / p).is_file()],
-                "missing": missing,
-                "plan_md": plan_exists,
-                "todo_md": todo_exists,
-            }
+            _scan = _plan_artifact_scan(root)
+            missing = _scan["missing"]
             if "plan.md" in missing and not (stalled or doomed):
                 message += (
                     "\n[Not implemented] Plan artifact not written: plan.md. "
@@ -1432,7 +1351,7 @@ class SimpleLoop:
                     "again to write plan.md."
                 )
 
-        elapsed_ms = max(1000, int((time.time() - start_time) * 1000))
+        elapsed_ms = max(0, int((time.monotonic() - start_time) * 1000))
         cum_usage: dict = getattr(self.provider, "_cumulative_usage", {})
         prompt_tokens = cum_usage.get("prompt_tokens") or token_info.used
         completion_tokens = cum_usage.get("completion_tokens") or max(
@@ -1444,9 +1363,17 @@ class SimpleLoop:
         written = set(created_files) | set(files_edited)
         verified = bool(written and any(f in read_files for f in written))
 
-        remaining_reasons = []
-        if _scan and "plan.md" in _scan.get("missing", []):
-            remaining_reasons.append("Plan artifacts not written: " + ", ".join(_scan["missing"]) + ".")
+        remaining_reasons: list[str] = []
+        missing_entries = _scan.get("missing", []) if _scan else []
+        missing_names = (
+            [str(entry) for entry in missing_entries]
+            if isinstance(missing_entries, list)
+            else []
+        )
+        if "plan.md" in missing_names:
+            remaining_reasons.append(
+                "Plan artifacts not written: " + ", ".join(missing_names) + "."
+            )
         if is_length_truncated:
             remaining_reasons.append("Response truncated by token limit.")
         if has_pending_todos:

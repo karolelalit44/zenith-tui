@@ -2,7 +2,7 @@ import { Box, Text } from 'ink';
 import React from 'react';
 import { useTheme } from '../../../theme/ThemeContext';
 import type { ToolStepEvent } from '../../../types/scenario';
-import { stripAnsi } from '../../../utils/ansi';
+import { stripAnsi } from '../../../utils/text';
 import { toWorkspaceRelative } from '../../../utils/workspacePath';
 import { Spinner } from '../../ui/Spinner';
 import type { EventRenderContext } from './componentRegistry';
@@ -157,7 +157,7 @@ export const DirectoryListingCard: React.FC<DirectoryListingCardProps> = React.m
           paddingX={1}
           paddingY={0}
         >
-          {/* Card Header Bar */}
+          {}
           <Box flexDirection="row" alignItems="center" width="100%" flexWrap="nowrap" justifyContent="space-between">
             <Box flexDirection="row" alignItems="center" flexGrow={1} flexShrink={1} overflow="hidden">
               {isPending ? (
@@ -191,7 +191,7 @@ export const DirectoryListingCard: React.FC<DirectoryListingCardProps> = React.m
             {metaPill}
           </Box>
 
-          {/* Pending state */}
+          {}
           {isPending && (
             <Box paddingLeft={2} marginTop={0}>
               <Text color={theme.colors.text.dim} italic>
@@ -200,7 +200,7 @@ export const DirectoryListingCard: React.FC<DirectoryListingCardProps> = React.m
             </Box>
           )}
 
-          {/* Error / Cancelled state */}
+          {}
           {!isPending && !ok && event.error && (
             <Box paddingLeft={2} marginTop={0}>
               <Text
@@ -212,7 +212,7 @@ export const DirectoryListingCard: React.FC<DirectoryListingCardProps> = React.m
             </Box>
           )}
 
-          {/* Directory Content List — tree for ≤8 entries, compact chips for >8 */}
+          {}
           {!isPending && ok && (
             <Box flexDirection="column" paddingLeft={1} marginTop={0} marginBottom={0}>
               {visibleEntries.length === 0 ? (

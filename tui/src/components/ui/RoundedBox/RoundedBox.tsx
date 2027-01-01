@@ -1,7 +1,16 @@
 import { Box, Text } from 'ink';
+import type { ReactNode } from 'react';
 import React from 'react';
 import { useTheme } from '../../../theme/ThemeContext';
-import type { RoundedBoxProps } from './types';
+
+export interface RoundedBoxProps {
+  title?: string;
+  borderColor?: string;
+  children: ReactNode;
+  paddingX?: number;
+  paddingY?: number;
+  hasShadow?: boolean;
+}
 export const RoundedBox: React.FC<RoundedBoxProps> = ({
   title,
   borderColor,
@@ -39,7 +48,7 @@ export const RoundedBox: React.FC<RoundedBoxProps> = ({
         </Box>
 
         {title && (
-          // @ts-expect-error - Ink Box supports position absolute but types may not include it
+          // @ts-expect-error Ink supports absolute positioning without exposing all Box layout props
           <Box position="absolute" top={0} left={0} width="100%" justifyContent="flex-end" paddingRight={4}>
             <Box flexDirection="row">
               <Text color={currentBorderColor}>╣ </Text>

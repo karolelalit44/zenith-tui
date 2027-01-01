@@ -97,15 +97,6 @@ class TestHtmlToMarkdown:
         assert "Paragraph with link." in text
         assert "alert" not in text
 
-    def test_extract_images(self):
-        from server.toolkit.tools._html_text import extract_images
-        html = '<div><img src="/img/arch.png" alt="Architecture Diagram"/><img src="https://cdn.example.com/logo.svg"/></div>'
-        imgs = extract_images(html, base_url="https://example.com/page")
-        assert len(imgs) == 2
-        assert imgs[0]["url"] == "https://example.com/img/arch.png"
-        assert imgs[0]["alt"] == "Architecture Diagram"
-        assert imgs[1]["url"] == "https://cdn.example.com/logo.svg"
-
 
 class TestWebsearchParsing:
     def test_parse_ddg_results_unwraps_redirects(self):

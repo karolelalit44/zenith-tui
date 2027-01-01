@@ -5,8 +5,12 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.api.validation_state import FAILED, UNCONFIGURED
 from server.config.constants import DEFAULT_CONTEXT_WINDOW
+
+UNCONFIGURED = "unconfigured"
+CONFIGURED = "configured"
+VALIDATED = "validated"
+FAILED = "failed"
 
 
 class StartupStatus(str, Enum):
@@ -32,22 +36,15 @@ class StartupResult(BaseModel):
 
 
 class ProviderModelInfo(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     id: str
     name: str
     context_window: int = DEFAULT_CONTEXT_WINDOW
     description: str = ""
     is_default: bool = False
     status: str = "active"
-
-    model_config = ConfigDict(protected_namespaces=())
-    parameters: Any = None
-    architecture: Any = None
-    input_modalities: Any = None
-    output_modalities: Any = None
-    tags: list[str] = Field(default_factory=list)
     model_capabilities: dict[str, Any] = Field(default_factory=dict)
-    speed_tier: Any = None
-    best_for: list[str] = Field(default_factory=list)
     pricing: dict[str, Any] = Field(default_factory=dict)
     max_output_tokens: int | None = None
 
@@ -101,17 +98,6 @@ class ProviderModelListResponse(BaseModel):
 
 class ProviderModelRequest(BaseModel):
     model: str
-
-
-class ModelSelection(BaseModel):
-    providerID: str
-    modelID: str
-
-
-class ModelStoreRequest(BaseModel):
-    current: ModelSelection | None = None
-    recent: list[ModelSelection] = Field(default_factory=list)
-    favorite: list[ModelSelection] = Field(default_factory=list)
 
 
 class ProviderValidationRequest(BaseModel):

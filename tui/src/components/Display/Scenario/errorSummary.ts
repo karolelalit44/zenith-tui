@@ -1,12 +1,3 @@
-/**
- * Compact one-line error summary for tool failures.
- *
- * Raw OS/CLI errors are multi-line walls ("'X' is not recognized...\n"
- * "operable program or batch file.") that splattered across frames and
- * read like status text. Show the first meaningful line plus a "+N more
- * lines" hint — the full stderr still reaches the model via the tool
- * result, this is purely presentation.
- */
 export type ErrorTone = 'error' | 'miss';
 
 export const ERROR_TONE_MARKER: Record<ErrorTone, string> = {

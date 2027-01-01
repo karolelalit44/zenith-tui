@@ -1,9 +1,4 @@
 import { appConfig } from '../../config/appConfig';
-import {
-  BACKEND_RESPONSE_PLACEHOLDER_DELAY_MS,
-  BACKEND_RESPONSE_PLACEHOLDER_LABEL,
-  LIVE_PROGRESS_EVENT_ID,
-} from '../../constants/events';
 import type { Scenario, ScenarioListener, ScenarioMode, ScenarioProvider, ScenarioRunner } from '../../types/scenario';
 import { isDegenerateMessage } from '../../utils/text';
 import { mapRawEvent, uid } from './rawEventMapper';
@@ -31,7 +26,6 @@ export class BackendScenarioProvider implements ScenarioProvider {
     let partialMessageId: string | null = null;
     let accumulatedText = '';
     let completed = false;
-    let timerHandle: ReturnType<typeof setTimeout> | null = null;
     let staleTimer: ReturnType<typeof setTimeout> | null = null;
     let currentThinkingIndex: number | null = null;
     let mergedThinkingThoughts: string[] = [];
@@ -39,12 +33,6 @@ export class BackendScenarioProvider implements ScenarioProvider {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let disconnectEventIndex: number | null = null;
 
-    // Local slot hint for upsertEvent. NOTE: the server `sequence` is a
-    // per-session monotonic counter, while this events array resets per turn
-    // — so sequence values are NOT usable as array indices (they go out of
-    // bounds after the first turn and upsertEvent appends anyway). Index hints
-    // are local-only; true ordering comes from arrival order + id-based
-    // upserts. lastSequence is kept for diagnostics/emptiness checks only.
     const nextLocalIndex = () => eventIndex++;
 
     const resetStaleTimer = () => {
@@ -70,10 +58,6 @@ export class BackendScenarioProvider implements ScenarioProvider {
     const finalize = () => {
       if (completed) return;
       completed = true;
-      if (timerHandle) {
-        clearTimeout(timerHandle);
-        timerHandle = null;
-      }
       if (staleTimer) {
         clearTimeout(staleTimer);
         staleTimer = null;
@@ -264,21 +248,6 @@ export class BackendScenarioProvider implements ScenarioProvider {
         accumulatedText = '';
       }
 
-      // A structural boundary event (tool call/result, manifest, success,
-      // error) means the model's message stream for the current iteration is
-      // finished. When the server moves on without a closing non-partial
-      // MESSAGE event (a degenerate/whitespace partial, or a reasoning-only
-      // trailer before a tool call), the late final answer would otherwise
-      // reuse the SAME partialMessageIndex/id and upsert into the stale early
-      // slot — the final summary would render BEFORE the tool steps. Flush any
-      // accumulated real text as an intermediate block; drop empty/degenerate
-      // leftovers.
-      //
-      // Thinking and progress events are excluded: thinking arrives mid-turn
-      // and can arrive while a message is still logically in progress —
-      // flushing there would split one logical message into two rendered
-      // blocks. Progress is a status snapshot that doesn't mark a message
-      // boundary.
       if (
         partialMessageIndex !== null &&
         (kind === 'tool_call' ||
@@ -328,10 +297,6 @@ export class BackendScenarioProvider implements ScenarioProvider {
             currentThinkingIndex,
           );
         } else {
-          // Use the existing mergedThinkingId if one is pending
-          // (a non-thinking event interrupted the merge), so the
-          // final thinking reuses the partial thinking's id and
-          // upsertEvent replaces it instead of appending a duplicate.
           const newId = mergedThinkingId ?? thinkingEv.id;
           mergedThinkingId = newId;
           currentThinkingIndex = nextLocalIndex();
@@ -346,11 +311,6 @@ export class BackendScenarioProvider implements ScenarioProvider {
       } else {
         currentThinkingIndex = null;
         mergedThinkingThoughts = [];
-        // Do NOT reset mergedThinkingId — a final thinking event
-        // that arrives after an intervening non-thinking event
-        // (e.g. STREAM_RETRY warning) must reuse the partial
-        // thinking's id so upsertEvent replaces the orphaned
-        // partial instead of appending a duplicate "Thought" block.
         currentThinkingIndex = nextLocalIndex();
         onEvent(mapped, currentThinkingIndex);
       }
@@ -371,26 +331,6 @@ export class BackendScenarioProvider implements ScenarioProvider {
         handleReconnect();
       }
     });
-
-    timerHandle = setTimeout(() => {
-      timerHandle = null;
-      if (eventIndex === 0 && lastSequence < 0 && !completed) {
-        // Live-only progress row instead of a permanent message: progress
-        // events are stripped from scrollback once the turn completes, so
-        // this latency indicator never pollutes history. Use
-        // LIVE_PROGRESS_EVENT_ID so the first real progress snapshot from the
-        // backend replaces this placeholder in-place (same id).
-        onEvent(
-          {
-            kind: 'progress',
-            id: LIVE_PROGRESS_EVENT_ID,
-            label: BACKEND_RESPONSE_PLACEHOLDER_LABEL,
-            steps: [],
-          },
-          nextLocalIndex(),
-        );
-      }
-    }, BACKEND_RESPONSE_PLACEHOLDER_DELAY_MS);
 
     return {
       abort: () => {

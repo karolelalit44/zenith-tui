@@ -1,7 +1,7 @@
 import { Box, Text, useInput } from 'ink';
 import React, { useMemo } from 'react';
 import { ModalFooter } from '../../components/ui/ModalFooter';
-import { RoundedBox } from '../../components/ui/RoundedBox';
+import { RoundedBox } from '../../components/ui/RoundedBox/RoundedBox';
 import { formatTokenCount } from '../../services/api/tokenEstimationService';
 import { useTheme } from '../../theme/ThemeContext';
 import type { ContextCompactionEndedEvent, ContextCompactionStartedEvent, ScenarioEvent } from '../../types/scenario';
@@ -43,8 +43,6 @@ export const CompactionModal: React.FC<CompactionModalProps> = ({ events, totalT
   const before = started?.used ?? totalTokens;
   const after = ended?.used ?? flow?.afterTokens;
   const saved = ended?.tokensSaved ?? flow?.tokensSaved;
-  // Cast for indexed access — ContextPreservation fields are optional, so we
-  // only ever read keys that are present at runtime.
   const preserved = (ended?.preserved ?? flow?.preserved) as Record<string, number | undefined> | undefined;
   const failed = ended?.failed ?? flow?.failed;
 

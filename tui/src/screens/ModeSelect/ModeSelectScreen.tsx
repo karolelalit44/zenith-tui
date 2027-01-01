@@ -1,6 +1,6 @@
 import { Box, Text, useInput } from 'ink';
 import React, { useState } from 'react';
-import { RoundedBox } from '../../components/ui/RoundedBox';
+import { RoundedBox } from '../../components/ui/RoundedBox/RoundedBox';
 import { useTheme } from '../../theme/ThemeContext';
 import type { ScenarioMode } from '../../types/scenario';
 import { MODE_META, MODE_OPTIONS } from './data/modeData';

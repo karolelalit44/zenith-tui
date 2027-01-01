@@ -8,12 +8,6 @@ interface CaptainOrchestratorBlockProps {
   event: CaptainOrchestrationEvent;
 }
 
-/**
- * Adapts a raw `captain_orchestration` event into the consolidated shape the
- * pinned card consumes. The tallies come from `deriveOrchestrationFlags` — the
- * same function `consolidateOrchestrationEvents` uses — so a mission rendered
- * inline and one rendered from the live stream cannot disagree.
- */
 export const CaptainOrchestratorBlock: React.FC<CaptainOrchestratorBlockProps> = React.memo(({ event }) => {
   const normalized: ConsolidatedOrchestration = {
     ...event,

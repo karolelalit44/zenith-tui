@@ -7,10 +7,6 @@ interface LocalLLMPromptProps {
   onSubmit: (values: Record<string, string>) => void;
 }
 
-/**
- * Local LLM setup — only the model ID is asked for; the endpoint is fixed to
- * the local server address (e.g. llama.cpp's `llama-server`, LM Studio, Ollama).
- */
 export const LocalLLMPrompt: React.FC<LocalLLMPromptProps> = ({ baseUrl, onBack, onSubmit }) => {
   const fields = useMemo<FormField[]>(
     () => [

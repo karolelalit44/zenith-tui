@@ -13,12 +13,10 @@ New contract:
 """
 
 import asyncio
-import itertools
 
 from server.agents.llm_stream import (
     ReasoningEffort,
     ReasoningPart,
-    accumulate_reasoning_parts,
     stream_completion,
 )
 from server.domain.events import EventKind
@@ -229,42 +227,3 @@ class TestReasoningEffort:
         assert ReasoningEffort.MEDIUM.value == "medium"
         assert ReasoningEffort.HIGH.value == "high"
 
-
-def _collect_parts(deltas):
-    parts = []
-
-    async def gen():
-        for d in deltas:
-            yield d
-
-    async def consume():
-        async for p in accumulate_reasoning_parts(gen()):
-            parts.append(p)
-
-    asyncio.run(consume())
-    return parts
-
-
-class TestAccumulateReasoningParts:
-    def test_single_short_delta_yields_start_and_end(self):
-        parts = _collect_parts(["abc"])
-        assert len(parts) == 1
-        assert parts[0]["kind"] == "start"
-        assert parts[0]["text"] == "abc"
-
-    def test_long_stream_yields_multiple_delta_snapshots_then_end(self):
-        chunk = "x" * 100
-        n = 5  # 500 chars total > 200-char threshold
-        parts = _collect_parts([chunk] * n)
-
-        # Every emitted snapshot carries the whole merged text so far (delta-merge).
-        assert parts[0]["kind"] == "delta"
-        assert all(p["kind"] in ("delta", "end") for p in parts)
-        last = parts[-1]
-        assert last["kind"] == "end"
-        assert last["text"] == chunk * n
-        assert isinstance(last["durationMs"], int)
-        # Texts are monotonically growing (merged in place), not disjoint chunks.
-        texts = [p["text"] for p in parts]
-        for earlier, later in itertools.pairwise(texts):
-            assert later.startswith(earlier)

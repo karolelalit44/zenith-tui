@@ -1,16 +1,5 @@
-"""Typed configuration model for Zenith.
+"""Typed configuration model for Zenith."""
 
-Precedence model (highest wins):
-  1. CLI / caller-supplied overrides — ``AppSettings(**overrides)`` or ``model_copy(update=...)``.
-  2. environment variables          — ``ZENITH_*`` scalars (read at import time via ``env.py``).
-  3. storage file                   — provider catalog + user profile (loaded by ``loader.load_config``).
-  4. code defaults                  — ``BootstrapDefaults`` / ``DEFAULTS`` / field defaults.
-
-``load_config()`` handles (3)+(2)+(4) together; callers add (1) via constructor
-overrides.  See ``loader.py`` for the merge implementation.
-"""
-
-import os
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field, field_validator
@@ -34,13 +23,6 @@ from .environment import (
     ZENITH_SUMMARY_THRESHOLD,
 )
 from .providers import ProviderConfig
-
-
-def default_home() -> str:
-    from pathlib import Path
-
-    return str(Path.home() / ".zenith")
-
 
 CORE_PLAN_TOOLS = [
     "file_read",
@@ -71,12 +53,8 @@ class AgentModeConfig:
 PLAN_MODE_CONFIG = AgentModeConfig(
     name=PLAN_MODE,
     allowed_tools=CORE_PLAN_TOOLS,
-    seed_tools=None,
     description="Read-only analysis and planning with core tools and dynamic escalation.",
 )
-# Core tools permitted in build mode. By default, schemas are loaded on demand
-# via get_tool_definition or escalated on invocation rather than being sent
-# upfront with every single message, keeping turns lean and token-efficient.
 CORE_BUILD_TOOLS = [
     "file_read",
     "file_stat",
@@ -95,15 +73,12 @@ CORE_BUILD_TOOLS = [
 BUILD_MODE_CONFIG = AgentModeConfig(
     name=BUILD_MODE,
     allowed_tools=CORE_BUILD_TOOLS,
-    seed_tools=None,
     description="Full execution with core tools and dynamic schema escalation.",
-    tool_choice="auto",
     crewmate=True,
 )
 READ_ONLY_MODE_CONFIG = AgentModeConfig(
     name=READ_ONLY_MODE,
     allowed_tools=READ_ONLY_TOOLS,
-    seed_tools=None,
     description="Pure read-only investigation: no file-mutation tools attached.",
     tool_choice="none",
 )
@@ -129,111 +104,36 @@ class HooksConfig(BaseModel):
     timeout: int = Field(default=30, ge=1, le=300)
 
 
-class BootstrapDefaults(BaseModel):
-    active_provider: str = ""
-    home_dir: str = Field(default_factory=lambda: os.environ.get("ZENITH_HOME", ZENITH_HOME))
-    log_level: str = ZENITH_LOG_LEVEL
-    max_context_tokens: int = Field(
-        default_factory=lambda: int(os.environ.get("ZENITH_MAX_CONTEXT_TOKENS", ZENITH_MAX_CONTEXT_TOKENS)),
-        ge=1000,
-    )
-    summary_threshold: float = Field(
-        default_factory=lambda: float(os.environ.get("ZENITH_SUMMARY_THRESHOLD", ZENITH_SUMMARY_THRESHOLD)),
-        ge=0.1,
-        le=1.0,
-    )
-    # Context compaction watermark: when the composed context uses >= this ratio of the
-    # window, fold the rolling window into a running summary (design §3.7 / §6.2). Wired the
-    # same way as summary_threshold; load_config() also honors it at load time.
-    context_compaction_threshold: float = Field(
-        default_factory=lambda: float(
-            os.environ.get("ZENITH_CONTEXT_COMPACTION_THRESHOLD", ZENITH_CONTEXT_COMPACTION_THRESHOLD)
-        ),
-        ge=0.0,
-        le=1.0,
-    )
-    async_summary_enabled: bool = ZENITH_ASYNC_SUMMARY_ENABLED
-    tools: ToolConfig = Field(default_factory=ToolConfig)
-
-
-DEFAULTS = BootstrapDefaults()
-
-
 class AppSettings(BaseModel):
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
-    active_provider: str = DEFAULTS.active_provider
+    active_provider: str = ""
     workspace_root: str = "."
-    home_dir: str = DEFAULTS.home_dir
-    log_level: str = DEFAULTS.log_level
+    home_dir: str = ZENITH_HOME
+    log_level: str = ZENITH_LOG_LEVEL
     tools: ToolConfig = Field(default_factory=ToolConfig)
-    max_context_tokens: int = DEFAULTS.max_context_tokens
-    summary_threshold: float = DEFAULTS.summary_threshold
-    context_compaction_threshold: float = DEFAULTS.context_compaction_threshold
-    async_summary_enabled: bool = DEFAULTS.async_summary_enabled
-    auto_approve_plan: bool = Field(
-        default=False,
-        description=(
-            "Adopt a plan the moment it is produced. When false, the first build "
-            "request that carries a plan adopts it instead. Either way the plan is "
-            "adopted without asking — this flag only moves *when*."
-        ),
-    )
-    auto_overwrite: bool = Field(
-        default=True,
-        description=(
-            "Allow file_write to replace an existing file without the caller "
-            "passing overwrite=true. When false, overwrites are refused."
-        ),
-    )
-    auto_risky: bool = Field(
-        default=True,
-        description=(
-            "Allow irreversible operations (file_delete) to proceed. When false, "
-            "destructive file operations are refused. This is a hard policy "
-            "switch, not a confirmation prompt."
-        ),
-    )
-    repo_map_enabled: bool = Field(
-        default=True,
-        description="Whether repository map generation is enabled for context",
-    )
-    repo_map_tokens: int | None = Field(
-        default=None,
-        description="Explicit token budget for repo map; if None, scales automatically with context window",
-    )
-    plan_model: str | None = Field(
-        default=None, description="Optional separate model for plan mode (e.g. 'gpt-4o-mini')"
-    )
-    weak_model: str | None = Field(
-        default=None,
-        description="Optional cheap model for summaries, commit messages (two-tier strategy)",
-    )
-    explore_delegation: str = Field(
-        default=DEFAULT_EXPLORE_DELEGATION,
-        description=(
-            "Explore delegation governance: 'off' (no explore tool, no pre-loop "
-            "routing), 'tool' (ONLY the mid-turn explore tool delegates — the "
-            "recommended default), 'proactive' (explore tool PLUS legacy pre-loop "
-            "capability routing)."
-        ),
-    )
-    explore_token_budget: int = Field(
-        default=ZENITH_EXPLORE_TOKEN_BUDGET,
-        ge=1_000,
-        description="Aggregate token ceiling across explore children per rolling window",
-    )
+    max_context_tokens: int = ZENITH_MAX_CONTEXT_TOKENS
+    summary_threshold: float = ZENITH_SUMMARY_THRESHOLD
+    context_compaction_threshold: float = ZENITH_CONTEXT_COMPACTION_THRESHOLD
+    async_summary_enabled: bool = ZENITH_ASYNC_SUMMARY_ENABLED
+    auto_approve_plan: bool = False
+    auto_overwrite: bool = True
+    auto_risky: bool = True
+    repo_map_enabled: bool = True
+    repo_map_tokens: int | None = None
+    plan_model: str | None = None
+    weak_model: str | None = None
+    explore_delegation: str = DEFAULT_EXPLORE_DELEGATION
+    explore_token_budget: int = Field(default=ZENITH_EXPLORE_TOKEN_BUDGET, ge=1_000)
     allowed_ws_origins: list[str] = Field(
-        default_factory=lambda: ["http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1"],
-        description="Allowed WebSocket Origin values. Scheme, host, and optional port are matched exactly.",
+        default_factory=lambda: [
+            "http://localhost",
+            "https://localhost",
+            "http://127.0.0.1",
+            "https://127.0.0.1",
+        ]
     )
-    allow_empty_ws_origin: bool = Field(
-        default=True,
-        description="Allow WebSocket clients that do not send an Origin header, such as the local TUI.",
-    )
-    hooks: HooksConfig = Field(
-        default_factory=HooksConfig,
-        description="Lifecycle hooks (PreToolUse/PostToolUse/SessionStart). Loaded from ZENITH_HOOKS (JSON).",
-    )
+    allow_empty_ws_origin: bool = True
+    hooks: HooksConfig = Field(default_factory=HooksConfig)
 
     @field_validator("active_provider")
     @classmethod

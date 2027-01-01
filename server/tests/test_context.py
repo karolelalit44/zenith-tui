@@ -172,6 +172,32 @@ class TestContextManager:
         tokens = ctx.count_tokens("Hello, World!", "gpt-4")
         assert tokens > 0
 
+    def test_local_runtime_context_window_overrides_catalog_default(self, monkeypatch):
+        from server.config.providers import ProviderConfig
+        from server.providers import runtime_context
+
+        config = AppSettings(
+            providers={
+                "local_llm": ProviderConfig(
+                    model="oss-20b-Q8_0.gguf",
+                    base_url="http://127.0.0.1:8080/v1",
+                    max_tokens=32768,
+                    temperature=0.3,
+                )
+            },
+            active_provider="local_llm",
+            max_context_tokens=128000,
+        )
+        ctx = ContextManager(config)
+        monkeypatch.setattr(
+            runtime_context,
+            "get_runtime_context_window",
+            lambda base_url, model: 36864,
+        )
+
+        assert ctx.resolve_context_window("oss-20b-Q8_0.gguf") == 36864
+        assert ctx.context_window_estimated is False
+
 
 class _FakeUsageProvider:
     def __init__(self, total_tokens: int = 0):

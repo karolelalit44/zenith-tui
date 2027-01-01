@@ -3,9 +3,8 @@ from pathlib import Path
 import pytest
 
 from server.agents.context import ContextManager
-from server.agents.loop import AgentLoop
 from server.agents.recovery import RecoverableAgentLoop
-from server.api.shutdown import GracefulShutdown
+from server.agents.simple_loop import SimpleLoop as AgentLoop
 from server.config.providers import ProviderConfig
 from server.config.settings import AppSettings
 from server.domain.events import Event, EventKind
@@ -1100,15 +1099,6 @@ class TestSessionExport:
         assert "Hello" in md
         assert "Hi there!" in md
 
-    def test_export_to_file(self, temp_dir):
-        exporter = SessionExporter()
-        session = Session(title="File Export")
-        messages = [Message(session_id=session.id, role="user", content="Test")]
-        filepath = exporter.export(session, messages, str(temp_dir / "exports"))
-        assert Path(filepath).exists()
-        content = Path(filepath).read_text()
-        assert "File Export" in content
-
     def test_export_with_events(self):
         exporter = SessionExporter()
         session = Session(title="Events Test")
@@ -1126,34 +1116,6 @@ class TestSessionExport:
         md = exporter.export_to_string(session, messages)
         assert "Thinking" in md
         assert "tool_result" in md or "new.py" in md
-
-
-class TestGracefulShutdown:
-    @pytest.mark.asyncio
-    async def test_shutdown_calls_cleanup(self):
-        shutdown = GracefulShutdown()
-        called = []
-
-        async def cleanup():
-            called.append(True)
-
-        shutdown.register_cleanup(cleanup)
-        await shutdown.shutdown()
-        assert len(called) == 1
-        assert shutdown.is_shutting_down
-
-    @pytest.mark.asyncio
-    async def test_shutdown_idempotent(self):
-        shutdown = GracefulShutdown()
-        called = []
-
-        async def cleanup():
-            called.append(True)
-
-        shutdown.register_cleanup(cleanup)
-        await shutdown.shutdown()
-        await shutdown.shutdown()
-        assert len(called) == 1
 
 
 class TestContextManagerIntegration:

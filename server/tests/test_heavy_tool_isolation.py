@@ -2,7 +2,7 @@
 
 import pytest
 
-from server.agents.loop import AgentLoop
+from server.agents.simple_loop import SimpleLoop as AgentLoop
 from server.config.settings import AppSettings
 from server.domain.events import EventKind
 from server.toolkit.base import BaseTool, ToolResult
@@ -31,9 +31,9 @@ class _SummarizingProvider:
 
     def __init__(self) -> None:
         self.model = "test-model"
-        self._cumulative_usage = {}
+        self._cumulative_usage: dict[str, int] = {}
         self._last_finish_reason = None
-        self._last_native_tool_calls = []
+        self._last_native_tool_calls: list[dict] = []
         self.tool_calls = 0
 
     async def complete(self, messages, tools=None):

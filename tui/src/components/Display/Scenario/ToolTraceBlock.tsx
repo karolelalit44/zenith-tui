@@ -7,12 +7,6 @@ import { truncateEnd } from '../../../utils/text';
 import type { EventRenderContext } from './componentRegistry';
 import { ToolStepCard } from './ToolStepCard';
 
-/**
- * Renders a raw tool_call/tool_result. These two kinds are normally folded into a
- * `tool_step` before they reach the renderer (pairToolEvents for live turns,
- * historyToTurns for history), so this block is the fallback path for an
- * unpaired sibling — not a second card implementation.
- */
 interface ToolTraceBlockProps {
   event: ToolCallEvent | ToolResultEvent;
   context?: EventRenderContext;

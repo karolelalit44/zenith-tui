@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from server.agents.loop import _strip_write_payload_from_assistant_messages
 from server.config.constants import EPHEMERAL_TOOL_WINDOW_SIZE, TOOL_DIGEST_MAX_CHARS
 from server.toolkit.base import ToolResult
 from server.toolkit.digest import format_tool_digest
@@ -80,20 +79,6 @@ class TestToolDigestFormatter:
 
 
 class TestEphemeralWindowAndPayloadStripping:
-    def test_strip_write_payload_from_assistant_messages(self):
-        large_json = (
-            '{"tool": "file_write", "params": {"path": "plan.md", "content": "' + "A" * 2000 + '"}}'
-        )
-        messages = [
-            {"role": "user", "content": "Write plan.md"},
-            {"role": "assistant", "content": large_json},
-            {"role": "user", "content": "Wrote plan.md"},
-        ]
-        _strip_write_payload_from_assistant_messages(messages, "plan.md")
-        assistant_content = messages[1]["content"]
-        assert "A" * 2000 not in assistant_content
-        assert "[content omitted; file written]" in assistant_content
-
     def test_sliding_window_compaction(self):
         """The window keeps the newest EPHEMERAL_TOOL_WINDOW_SIZE results intact.
 

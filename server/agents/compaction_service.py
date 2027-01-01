@@ -36,7 +36,7 @@ from server.agents.compaction import (
     bound_tool_message,
     is_tool_message,
 )
-from server.agents.context import ContextManager, _adaptive_reserve, _get_model_context_window
+from server.agents.context import ContextManager, _adaptive_reserve
 from server.agents.summarizer import ConversationSummarizer
 from server.config.constants import (
     CHARS_PER_TOKEN,
@@ -55,8 +55,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Tool-result preview budgets for compaction-time pruning (algorithmic
-# invariants of the compaction pass, not per-model policy).
 TOOL_PREVIEW_MAX_CHARS = 2000
 TAIL_TRIM_MAX_CHARS = 1000
 
@@ -89,16 +87,8 @@ async def _surface_summary_degraded(
         logger.exception("Failed to surface summarization degradation for %s", session_id)
 
 
-# Per-session registries shared across every service instance (the loop and the
-# RPC handler use separate instances but must agree on ordering).
-# _generations is bumped at the START of each compaction attempt; a result may
-# only be persisted/applied while its generation is still current (re-checked
-# immediately before the DB commit and again before the in-memory apply), so a
-# slow, superseded compaction can never clobber newer session state.
 _generations: dict[str, int] = {}
 _in_progress: dict[str, bool] = {}
-# Serialize summarizer LLM calls so they never interleave with a streaming turn
-# on the shared provider.
 _session_locks: dict[str, asyncio.Lock] = {}
 _session_lock_semaphore = asyncio.Semaphore(3)
 
@@ -266,7 +256,10 @@ class CompactionService:
         return _count
 
     def _context_window(self, model: str) -> int:
-        return min(_get_model_context_window(model), self._config.max_context_tokens)
+        return min(
+            self._context_manager.resolve_context_window(model),
+            self._config.max_context_tokens,
+        )
 
     async def compact(
         self,
@@ -333,8 +326,6 @@ class CompactionService:
             pruned: dict = {"count": 0, "chars_removed": 0, "tokens_saved": 0}
             candidate: list[dict] | None = None
             if messages:
-                # Derive a candidate compacted state; the authoritative list is
-                # only replaced after summarization and persistence succeed.
                 candidate = [dict(m) for m in messages]
                 pruned = prune_tool_outputs(candidate, force_intraturn=True)
                 if pruned["count"]:
@@ -365,13 +356,6 @@ class CompactionService:
             prefix = history[:cut]
             if not prefix and not pruned.get("count", 0):
                 if trigger != CompactionTrigger.MANUAL:
-                    # Nothing can be safely summarized AND tool-output pruning
-                    # found nothing to shrink: the operation would be a no-op.
-                    # Report a skip instead of fabricating a summary or
-                    # truncating anything. Manual triggers bypass this check and
-                    # fall through to summarize the full history below.
-                    # (A prune-only pass -- cut==0 but pruned["count"]>0 -- still
-                    # falls through and completes, applying the shrunken candidate.)
                     logger.info(
                         "Compaction skipped for %s: no summarizable prefix (cut=0, history=%d)",
                         session_id,
@@ -396,7 +380,6 @@ class CompactionService:
                     )
                     return outcome
                 if not history:
-                    # Truly empty history — nothing to summarize for any trigger.
                     logger.info(
                         "Compaction skipped for %s: empty history", session_id
                     )
@@ -418,9 +401,6 @@ class CompactionService:
                         )
                     )
                     return outcome
-                # Manual trigger: context fits in window but user explicitly
-                # requested compaction. Summarize the entire history so the
-                # conversation state is captured in the summary regardless.
                 logger.info(
                     "Manual compaction for %s: context fits window (cut=0, history=%d) "
                     "— summarizing full history",
@@ -454,9 +434,6 @@ class CompactionService:
                     max(0, prefix_tokens - summary_tokens) + pruned["tokens_saved"]
                 )
                 outcome.used_after = max(0, used - outcome.tokens_saved)
-                # Persist atomically only if still the latest generation for this
-                # session (a compaction result may only be applied to the state
-                # from which it was derived).
                 if (
                     self._message_repo is not None
                     and self._session_repo is not None
@@ -479,14 +456,6 @@ class CompactionService:
                         outcome.deleted,
                         outcome.kept_tail,
                     )
-            # Durable state is committed above this line. Failures in the
-            # remaining steps (in-memory apply, telemetry emission) must NOT
-            # downgrade the outcome to FAILED: the DB already holds the new
-            # summary plus the truncated history, so reporting failure would
-            # leave a live session on its full context while a resumed one
-            # sees the compacted form. Such problems are recorded as warnings
-            # on a COMPLETED outcome instead. Persistence failures themselves
-            # propagate to the outer handler and surface as FAILED.
             try:
                 if messages and candidate is not None:
                     if _generations.get(session_id) == generation:

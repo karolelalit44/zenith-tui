@@ -1,7 +1,7 @@
 import { Box, Text, useInput } from 'ink';
 import React, { useEffect, useState } from 'react';
 import { ModalFooter } from '../../components/ui/ModalFooter';
-import { RoundedBox } from '../../components/ui/RoundedBox';
+import { RoundedBox } from '../../components/ui/RoundedBox/RoundedBox';
 import type { CostSummaryItem, TokenUsageStats } from '../../services/api/TokenUsageService';
 import { tokenUsageService } from '../../services/api/TokenUsageService';
 import { formatTokenCount } from '../../services/api/tokenEstimationService';

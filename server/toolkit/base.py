@@ -57,7 +57,6 @@ class BaseTool(ABC):
     description: str = ""
     requires_mode: str | None = None
 
-    # Canonical metadata contract (Stage 1: tool orchestration)
     capability_id: str = "core"
     read_only: bool = False
     timeout_ms: int | None = DEFAULT_TOOL_TIMEOUT_MS
@@ -84,32 +83,15 @@ class BaseTool(ABC):
         return True
 
 
-# ---------------------------------------------------------------------------
-# Phase 1 additive — opencode `Tool.Def`-aligned contract (module 03).
-# Purely additive: not wired into the legacy path yet; this is the
-# interface-locked target that Phase 2 consumers and Phase 3 removals build on.
-# ---------------------------------------------------------------------------
 
 
 class InvalidToolArgumentsError(Exception):
-    """Raised when a tool call's arguments fail schema decoding.
-
-    Mirrors opencode's ``InvalidArgumentsError``: the message is fed straight
-    back to the model as a "please rewrite input to satisfy the schema" tool
-    result, rather than an opaque failure.
-    """
 
     def __init__(self, message: str = "") -> None:
         super().__init__(message or "Invalid tool arguments")
 
 
 class ToolDef:
-    """A plain, opencode-style tool definition.
-
-    Equivalent to opencode ``Tool.Def`` ({ id, description, parameters,
-    execute }) and codex ``ToolSpec``. Contrast with ``BaseTool``, which carries
-    the legacy risk/cost/latency taxonomy this interface-lock replaces.
-    """
 
     def __init__(
         self,
@@ -125,13 +107,6 @@ class ToolDef:
 
 
 def decode_parameters(parameters: dict[str, Any] | None, params: dict[str, Any]) -> dict[str, Any]:
-    """Decode/validate raw tool args against a JSON-schema-style parameter dict.
-
-    Returns the validated ``params``. Raises ``InvalidToolArgumentsError`` when
-    a required property is missing or a disallowed property is present, exactly
-    like opencode ``Schema.decodeUnknownEffect`` -> ``InvalidArgumentsError`` fed
-    back to the model.
-    """
     schema = parameters or {}
     properties = schema.get("properties") or {}
     for key, spec in properties.items():
@@ -161,13 +136,6 @@ def decode_parameters(parameters: dict[str, Any] | None, params: dict[str, Any])
 def truncate_output(
     text: str, max_chars: int | None = MAX_TOOL_OUTPUT_BASELINE
 ) -> tuple[str, bool]:
-    """Unified output-truncation service (opencode ``tool/truncate.ts`` intent).
-
-    Truncates ``text`` to ``max_chars`` and returns ``(kept, truncated)`` where
-    ``truncated`` is True when content was dropped. Callers that need the full
-    payload persist it to a file path and point the model at it, so nothing is
-    silently lost. Uses a single limit (not the legacy tier taxonomy).
-    """
     if not text:
         return text, False
     if max_chars is None or max_chars < 0 or len(text) <= max_chars:

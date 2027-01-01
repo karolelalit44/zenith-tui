@@ -4,7 +4,9 @@ import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
+from functools import wraps
 from importlib.metadata import version as _get_version
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -12,21 +14,24 @@ from fastapi import FastAPI, HTTPException, WebSocket
 from fastapi.responses import StreamingResponse
 
 from server.config.constants import HEALTH_PATH, WS_PATH
-from server.config.loader import load_config
+from server.config.loader import load_config, providers_requiring_key
+from server.domain.errors import ConfigError
 from server.providers.registry import ProviderRegistry
 from server.storage import (
     StorageHome,
     ensure_materialized,
+    load_profile,
     public_profile,
     resolve_home,
     update_preferences,
 )
 from server.storage.usage_store import FileTokenUsageRepository
 from server.toolkit import create_default_registry
+from server.workspace.ignore import ensure_ignore_file, ignore_file_path
 
 if TYPE_CHECKING:
     from server.config.settings import AppSettings
-from .middleware import wrap_handler
+from .protocol import make_error_response
 from .provider_validation import (
     get_provider_catalog,
     get_provider_list,
@@ -35,25 +40,98 @@ from .provider_validation import (
     set_provider_model,
 )
 from .schemas import (
+    MissingItem,
     ProviderModelRequest,
     ProviderValidationRequest,
+    StartupResult,
+    StartupStatus,
 )
-from .services.usage_service import UsageService
-from .shutdown import GracefulShutdown
-from .startup import validate_startup
 from .websocket import ZenithHandler
 
 try:
     __version__ = _get_version("zenith")
 except Exception:
     __version__ = "0.1.0"
-    
+
 logger = logging.getLogger(__name__)
 _WS_TOKEN = os.environ.get("ZENITH_WS_TOKEN", "")
 _handler: ZenithHandler | None = None
-_shutdown: GracefulShutdown | None = None
 _home: StorageHome | None = None
-_usage_service: UsageService | None = None
+_usage_repo: FileTokenUsageRepository | None = None
+
+
+def _validate_provider_config(config: AppSettings, provider: str | None = None) -> None:
+    active = (provider or config.active_provider or "").strip()
+    if not active:
+        raise ConfigError("No active provider configured.")
+    providers = config.providers or {}
+    provider_config = providers.get(active)
+    if not provider_config:
+        raise ConfigError(
+            f"Provider '{active}' is not configured. Available: {list(providers.keys()) or 'none'}. Use the /provider command to configure a provider."
+        )
+    if active in providers_requiring_key() and not (provider_config.api_key or "").strip():
+        raise ConfigError(
+            f"API key for '{active}' is missing. Configure it via the /provider command."
+        )
+    if not (provider_config.model or "").strip():
+        raise ConfigError(
+            f"Model for '{active}' is not set. Select a model via the /provider command."
+        )
+
+
+def _wrap_provider_guard(dispatch_fn):
+    @wraps(dispatch_fn)
+    async def middleware(ws, method: str, rid, params: dict, session_id: str | None):
+        if method.startswith("prompt."):
+            try:
+                requested = (params or {}).get("provider") or None
+                dispatch_self = getattr(dispatch_fn, "__self__", None)
+                if dispatch_self is not None:
+                    _validate_provider_config(dispatch_self.config, requested)
+            except ConfigError as e:
+                await ws.send_text(make_error_response(rid, -32000, str(e)))
+                return session_id
+        return await dispatch_fn(ws, method, rid, params, session_id)
+
+    return middleware
+
+
+def _validate_startup(workspace_root: str = ".") -> StartupResult:
+    missing: list[MissingItem] = []
+    try:
+        config = load_config(workspace_root)
+    except Exception as e:
+        logger.error("Config load failed: %s", e)
+        return StartupResult(
+            status=StartupStatus.CONFIGURATION_REQUIRED,
+            missing=[MissingItem.CONFIG_FILE],
+            message=f"Could not load configuration: {e}",
+        )
+    providers = config.providers or {}
+    active = config.active_provider
+    if not providers or not active or active not in providers:
+        missing.append(MissingItem.PROVIDER)
+    provider_config = providers.get(active) if active else None
+    active_model = (provider_config.model or "") if provider_config else ""
+    if not active_model:
+        missing.append(MissingItem.MODEL)
+    if (
+        provider_config
+        and active in providers_requiring_key()
+        and not (provider_config.api_key or "").strip()
+    ):
+        missing.append(MissingItem.API_KEY)
+    if not config.workspace_root or not Path(config.workspace_root).exists():
+        missing.append(MissingItem.WORKSPACE)
+    return StartupResult(
+        status=StartupStatus.READY if not missing else StartupStatus.CONFIGURATION_REQUIRED,
+        missing=missing,
+        active_provider=active or "",
+        active_model=active_model,
+        provider_count=len(providers),
+        message=f"Missing configuration: {', '.join(m.value for m in missing)}" if missing else "",
+    )
 
 
 def _normalize_origin(origin: str) -> str | None:
@@ -83,53 +161,32 @@ def _is_allowed_ws_origin(config: AppSettings, origin: str) -> bool:
 
 
 async def _do_startup() -> None:
-    global _handler, _shutdown, _home, _usage_service
+    global _handler, _home, _usage_repo
     logger.info("Starting Zenith backend...")
-    logger.info("Initializing AI provider runtime...")
-    from server.providers.llm_provider import prewarm_litellm
-
-    prewarm_litellm()
-    _shutdown = GracefulShutdown()
     try:
         home = StorageHome(resolve_home())
         _home = home
         ensure_materialized(home)
-        logger.info("Storage ready at %s", home.root)
-        _usage_service = UsageService(FileTokenUsageRepository(home))
+        _usage_repo = FileTokenUsageRepository(home)
         config = load_config()
+        ensure_ignore_file(config.workspace_root)
         logger.info(
-            "Config loaded: provider=%s, home=%s",
+            "Config loaded: provider=%s, home=%s, ignore=%s",
             config.active_provider,
             config.home_dir,
+            ignore_file_path(config.workspace_root),
         )
-        from server.workspace.ignore import ensure_ignore_file, ignore_file_path
-
-        ensure_ignore_file(config.workspace_root)
-        logger.info("Ignore rules: %s", ignore_file_path(config.workspace_root))
-        active_prov = config.providers.get(config.active_provider) if config.providers else None
-        if active_prov:
-            logger.info("Active provider: %s, model=%s", config.active_provider, active_prov.model)
-        else:
-            logger.warning(
-                "Active provider '%s' not configured yet", config.active_provider or "(none)"
-            )
         registry = ProviderRegistry.from_config(config.providers, config.active_provider)
-        active_provider = registry.get(config.active_provider)
         tool_registry = create_default_registry(
             timeout=config.tools.max_bash_timeout,
-            provider=active_provider,
+            provider=registry.get(config.active_provider),
             hooks=config.hooks,
             config=config,
         )
         _handler = ZenithHandler(
             config=config, home=home, registry=registry, tool_registry=tool_registry
         )
-        # Registry validation is not repeated here: create_default_registry above
-        # already ran it and raised on any error, so a second warn-and-continue
-        # pass could only ever observe an empty error list. Raising in the factory
-        # is the single policy — an invalid tool must stop startup, not be logged.
-        # Intentional method wrap (pre-existing pattern); mypy dislikes it.
-        _handler.handlers.dispatch = wrap_handler(_handler.handlers.dispatch)  # type: ignore[method-assign]
+        _handler.handlers.dispatch = _wrap_provider_guard(_handler.handlers.dispatch)  # type: ignore[method-assign]
         logger.info("Handler initialized — server ready")
     except Exception as e:
         logger.error("Startup error encountered: %s", e)
@@ -137,17 +194,10 @@ async def _do_startup() -> None:
 
 
 async def _do_shutdown() -> None:
-    global _handler, _shutdown, _test_handler, _usage_service
-    logger.info("Shutting down Zenith backend...")
-    _test_handler = None
-    _usage_service = None
-    try:
-        if _shutdown:
-            await _shutdown.shutdown()
-    finally:
-        _handler = None
-        _shutdown = None
-        logger.info("Zenith backend stopped")
+    global _handler, _usage_repo
+    _usage_repo = None
+    _handler = None
+    logger.info("Zenith backend stopped")
 
 
 @asynccontextmanager
@@ -194,31 +244,21 @@ async def status():
 
 @app.get("/startup/validate")
 def startup_validate():
-    result = validate_startup()
-    return result.model_dump()
+    return _validate_startup().model_dump()
 
 
 @app.get("/startup/providers")
 def startup_providers_list():
-    data = get_provider_list()
-    logger.debug(
-        "providers fetched: count=%d active=%s connected=%s",
-        len(data.all),
-        data.active or "(none)",
-        ",".join(data.connected) or "(none)",
-    )
-    return data.model_dump()
+    return get_provider_list().model_dump()
 
 
 @app.get("/providers")
 def providers_list():
-    """Provider list API — returns provider information only (no models)."""
     return [item.model_dump() for item in get_provider_catalog()]
 
 
 @app.get("/providers/{provider_id}/models")
 def providers_models(provider_id: str, offset: int = 0, limit: int = 50):
-    """Models API — fetch models for a single provider from the backend."""
     return get_provider_models(provider_id, offset=offset, limit=limit).model_dump()
 
 
@@ -248,14 +288,15 @@ async def startup_providers_validate(
 def _reload_config_after_validate(provider_id: str) -> None:
     if _handler is None:
         return
-    if hasattr(_handler, "_session_executors"):
-        for exc in _handler._session_executors.values():
-            if getattr(exc, "is_active", False):
-                logger.info(
-                    "Skipping provider '%s' reload after validation: active turn is executing",
-                    provider_id,
-                )
-                return
+    if any(
+        getattr(exc, "is_active", False)
+        for exc in getattr(_handler, "_session_executors", {}).values()
+    ):
+        logger.info(
+            "Skipping provider '%s' reload after validation: active turn is executing",
+            provider_id,
+        )
+        return
     try:
         _handler._reload_provider(provider_id)
         logger.info("Provider '%s' reloaded after validation", provider_id)
@@ -265,7 +306,6 @@ def _reload_config_after_validate(provider_id: str) -> None:
 
 @app.post("/startup/providers/{provider_id}/model")
 async def startup_providers_model(provider_id: str, request: ProviderModelRequest):
-    logger.info("model selected: provider=%s model=%s", provider_id, request.model)
     try:
         info = set_provider_model(provider_id, request)
     except ValueError as e:
@@ -275,33 +315,22 @@ async def startup_providers_model(provider_id: str, request: ProviderModelReques
         raise HTTPException(status_code=500, detail=f"Failed to save model: {e}")
     if _handler is not None:
         _handler._reload_provider(provider_id)
-        logger.info(
-            "Provider '%s' reloaded after model change: model=%s",
-            provider_id,
-            request.model,
-        )
     return info.model_dump()
 
 
 @app.get("/profile")
 def get_profile():
-    """Masked user profile — never returns raw API keys (decision D5/D7)."""
-    from server.storage import load_profile
-
     home = _home or StorageHome(resolve_home())
     return public_profile(load_profile(home))
 
 
 @app.put("/profile/preferences")
 def put_profile_preferences(request: dict):
-    from fastapi import HTTPException
-
     if not isinstance(request, dict) or not request:
         raise HTTPException(status_code=400, detail="preferences object is required")
     try:
         home = _home or StorageHome(resolve_home())
-        prefs = update_preferences(home, request)
-        return {"ok": True, "preferences": prefs}
+        return {"ok": True, "preferences": update_preferences(home, request)}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -311,36 +340,31 @@ def put_profile_preferences(request: dict):
 
 @app.get("/usage/token-stats")
 async def token_usage_stats(since: str | None = None, until: str | None = None):
-    if _usage_service is None:
+    if _usage_repo is None:
         return {"models": [], "totals": {}}
-    return await _usage_service.get_token_stats(since=since, until=until)
+    try:
+        models = await _usage_repo.get_stats_by_model(since=since, until=until)
+        totals = await _usage_repo.get_total_stats(since=since, until=until)
+        return {"models": models, "totals": totals}
+    except Exception as e:
+        logger.warning("Failed to fetch token stats: %s", e)
+        return {"models": [], "totals": {}}
 
 
 @app.get("/usage/cost-summary")
 async def token_cost_summary(period: str = "all"):
-    if _usage_service is None:
+    if _usage_repo is None:
         return {"data": []}
-    return await _usage_service.get_cost_summary(period=period)
-
-
-@app.get("/usage/steps/{session_id}")
-async def token_usage_steps(session_id: str):
-    if _usage_service is None:
-        return {"steps": []}
-    return await _usage_service.get_steps(session_id)
-
-
-@app.get("/usage/efficiency/{session_id}")
-async def token_usage_efficiency(session_id: str):
-    if _usage_service is None:
-        return {}
-    return await _usage_service.get_efficiency(session_id)
+    try:
+        return {"data": await _usage_repo.get_cost_summary(period=period)}
+    except Exception as e:
+        logger.warning("Failed to fetch cost summary: %s", e)
+        return {"data": []}
 
 
 @app.websocket(WS_PATH)
 async def websocket_endpoint(websocket: WebSocket):
     if _handler is None:
-        logger.warning("WebSocket rejected: handler not initialized")
         await websocket.close(code=1011, reason="Server not ready")
         return
     origin = websocket.headers.get("origin", "")
@@ -354,7 +378,6 @@ async def websocket_endpoint(websocket: WebSocket):
             logger.warning("WebSocket rejected: invalid token from %s", websocket.client)
             await websocket.close(code=4001, reason="Invalid auth token")
             return
-    logger.info("WebSocket connecting from %s", websocket.client)
     await websocket.accept()
     try:
         await _handler.handle(websocket)

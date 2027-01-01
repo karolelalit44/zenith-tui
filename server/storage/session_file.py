@@ -1,21 +1,3 @@
-"""Single-file session format: discovery, record access, fold loader.
-
-One append-only JSONL per session at
-``<home>/projects/<workspace-slug>/<session-id>.jsonl`` (industry pattern:
-Claude Code project folders + Codex header-record rollouts).
-
-Record types (``t`` discriminator):
-
-    header      first line — full initial Session dump
-    meta        {"patch": {...}} later-wins session-field updates
-    stats       counter snapshot (counts/tokens/cost/updated_at)
-    msg | sync | usage     chronological event rows
-    checkpoint  latest-wins restore point
-    wsfile      workspace file-state upsert for one path
-
-Resume = read top-to-bottom and fold. A crash mid-append can only lose
-the final partial line (skipped on load), never persisted records.
-"""
 
 from __future__ import annotations
 
@@ -37,8 +19,6 @@ COUNT_KEYS = (
     "total_cost",
     "context_percent",
 )
-# Identity never changes after creation; everything else is patchable
-# (callers may legitimately carry updated counters in meta patches).
 PATCH_EXCLUDE = {"id", "workspace_root", "t", "v"}
 
 _path_cache: dict[tuple[str, str], Path] = {}
@@ -68,7 +48,6 @@ def forget(home: StorageHome, session_id: str) -> None:
 
 
 def iter_session_files(home: StorageHome) -> list[Path]:
-    """Every session file across all projects, newest-modified first."""
 
     def _mtime(p: Path) -> float:
         try:
@@ -84,7 +63,6 @@ def iter_session_files(home: StorageHome) -> list[Path]:
 
 
 def iter_records(home: StorageHome, session_id: str) -> list[dict]:
-    """All records of one session, chronological. Missing file -> []."""
     path = locate(home, session_id)
     if path is None:
         return []
@@ -92,10 +70,6 @@ def iter_records(home: StorageHome, session_id: str) -> list[dict]:
 
 
 def load_snapshot(home: StorageHome, session_id: str) -> dict | None:
-    """Fold a session file into current state; ``None`` when absent.
-
-    Shape: ``{fields, messages, syncs, usage, workspace, checkpoint}``.
-    """
     path = locate(home, session_id)
     if path is None:
         return None
@@ -103,7 +77,6 @@ def load_snapshot(home: StorageHome, session_id: str) -> dict | None:
 
 
 def fold_records(records: list[dict], *, fallback_id: str | None = None) -> dict | None:
-    """Fold chronological records into the session state snapshot."""
     if not records:
         return None
 
@@ -111,6 +84,7 @@ def fold_records(records: list[dict], *, fallback_id: str | None = None) -> dict
     snap: dict = {
         "fields": fields,
         "messages": [],
+        "compactions": [],
         "syncs": [],
         "usage": [],
         "workspace": {},
@@ -132,6 +106,8 @@ def fold_records(records: list[dict], *, fallback_id: str | None = None) -> dict
                 fields["updated_at"] = rec["updated_at"]
         elif t == "msg":
             snap["messages"].append(rec)
+        elif t == "compaction":
+            snap["compactions"].append(rec)
         elif t == "sync":
             snap["syncs"].append(rec)
         elif t == "usage":
@@ -177,7 +153,6 @@ def stats_record(
 
 
 def tail_or_full_fields(path: Path) -> dict:
-    """Fields for listing: cheap head+tail fold, full fold as fallback."""
     fields = _head_tail_fields(path)
     if fields:
         return fields
@@ -189,7 +164,6 @@ def tail_or_full_fields(path: Path) -> dict:
 
 
 def _fold_field_lines(lines: list[bytes], fields: dict) -> bool:
-    """Apply header/meta/stats lines onto ``fields``; True if header seen."""
     import json
 
     saw_header = False
@@ -219,7 +193,6 @@ def _fold_field_lines(lines: list[bytes], fields: dict) -> bool:
 
 
 def _head_tail_fields(path: Path, chunk: int = 65_536) -> dict:
-    """Identity from the file head, latest state from the tail."""
     try:
         size = path.stat().st_size
         with open(path, "rb") as f:
@@ -227,7 +200,7 @@ def _head_tail_fields(path: Path, chunk: int = 65_536) -> dict:
             if size > chunk:
                 f.seek(-chunk, 2)
                 tail_data = f.read()
-                tail_lines = tail_data.split(b"\n")[1:]  # drop partial first line
+                tail_lines = tail_data.split(b"\n")[1:]
             else:
                 tail_lines = head.split(b"\n")
     except OSError:
@@ -241,20 +214,3 @@ def _head_tail_fields(path: Path, chunk: int = 65_536) -> dict:
     return fields
 
 
-def tail_fields(path: Path, chunk: int = 65_536) -> dict:
-    """Tail-only fold (legacy helper; listings use _head_tail_fields)."""
-    try:
-        size = path.stat().st_size
-        with open(path, "rb") as f:
-            if size > chunk:
-                f.seek(-chunk, 2)
-                data = f.read()
-                lines = data.split(b"\n")[1:]  # drop partial first line
-            else:
-                data = f.read()
-                lines = data.split(b"\n")
-    except OSError:
-        return {}
-    fields: dict = {}
-    _fold_field_lines(lines, fields)
-    return fields

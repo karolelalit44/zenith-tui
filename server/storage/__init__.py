@@ -1,18 +1,3 @@
-"""File-based persistence layer — replaces the SQLite database entirely.
-
-Layout:
-
-    <home>/user_profile.json     identity, API keys (sole secret store), preferences
-    <home>/zenith_catalog.json   single provider catalog (providers + nested
-                                 models) — no secrets
-    <home>/projects/<slug>/      one folder per workspace (Claude Code style);
-                                 each session is ONE append-only JSONL:
-                                 <session-id>.jsonl  (header + meta/stats/
-                                 msg/sync/usage/checkpoint/wsfile records)
-
-The home directory defaults to ``~/.zenith`` and is overridden by
-``ZENITH_HOME`` (tests/e2e use temp dirs).
-"""
 
 from .atomic import (
     append_jsonl_sync,

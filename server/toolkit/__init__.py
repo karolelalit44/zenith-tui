@@ -1,5 +1,7 @@
 import logging
 
+from server.config.settings import AppSettings
+
 from .base import BaseTool, ToolContext, ToolMiddleware, ToolResult
 from .catalog import ToolInventoryEntry, build_inventory
 from .discovery import DiscoverCapabilitiesTool, GetToolDefinitionTool
@@ -9,6 +11,7 @@ from .resolver import DISCOVERY_TOOLS, SchemaResolver, build_mode_tool_seed
 from .schema_metrics import estimate_tool_schema_tokens, measure_registry_schema_tokens
 from .tools.apply_patch import ApplyPatchTool
 from .tools.bash import BashTool
+from .tools.context_retrieve import ContextRetrieveTool
 from .tools.file_delete import FileDeleteTool
 from .tools.file_edit import FileEditTool
 from .tools.file_move import FileCopyTool, FileMoveTool
@@ -31,13 +34,14 @@ __all__ = [
     "ApplyPatchTool",
     "BaseTool",
     "BashTool",
+    "ContextRetrieveTool",
     "DiscoverCapabilitiesTool",
-    "FileDeleteTool",
     "FileCopyTool",
-    "FileMoveTool",
-    "FileStatTool",
+    "FileDeleteTool",
     "FileEditTool",
+    "FileMoveTool",
     "FileReadTool",
+    "FileStatTool",
     "FileWriteTool",
     "GetToolDefinitionTool",
     "GlobTool",
@@ -65,7 +69,7 @@ def create_default_registry(
     timeout: int = 30,
     provider: object | None = None,
     hooks: object | None = None,
-    config: object | None = None,
+    config: AppSettings | None = None,
 ) -> ToolRegistry:
     from .middleware import (
         HookMiddleware,
@@ -74,10 +78,13 @@ def create_default_registry(
     )
     from .middleware.plan_write import PlanWriteGuard
     from .middleware.read_only import ReadOnlyModeGuard
+    from .permissions import PermissionManager, PermissionMiddleware
 
     registry = ToolRegistry()
     registry.register_middleware(LoggingMiddleware())
     registry.register_middleware(PlanWriteGuard())
+    permission_manager = PermissionManager(config=config)
+    registry.permission_manager = permission_manager
     registry.register(BashTool(timeout=timeout))
     registry.register(FileReadTool())
     registry.register(FileStatTool())
@@ -90,16 +97,12 @@ def create_default_registry(
     registry.register(GlobTool())
     registry.register(GrepTool())
     registry.register(ListDirTool())
-    # WP6: structural query family — read-only, evidence-carrying lookups
-    # over the tree-sitter symbol graph (callers/outline/blast radius).
     registry.register(WebfetchTool(provider=provider))
     registry.register(WebsearchTool())
     registry.register(JobOutputTool())
     registry.register(JobKillTool())
     registry.register(TodoTool())
-    # WP5 (D3/D7, completed): the legacy write-capable "agent" tool has been
-    # deleted; explore is the sole delegation surface. See
-    # docs/WP5_EXPLORE_DELEGATION_PLAN.md §5.2.5.
+    registry.register(ContextRetrieveTool())
     if config is not None and getattr(config, "explore_delegation", "tool") != "off":
         from .tools.explore_tool import ExploreTool
 
@@ -118,10 +121,8 @@ def create_default_registry(
 
         registry.register_middleware(HookMiddleware(HookRunner(hooks)))
     registry.register_middleware(SafetyCheckMiddleware())
-    # Hard execution gate for primary read-only investigation: blocks
-    # non-read-only tools (file_write/file_edit/apply_patch/...) even when a
-    # text-fenced call sneaks past tool_choice="none" (G1).
     registry.register_middleware(ReadOnlyModeGuard(registry))
+    registry.register_middleware(PermissionMiddleware(permission_manager))
     validation_errors = validate_registry(registry)
     if validation_errors:
         for error in validation_errors:

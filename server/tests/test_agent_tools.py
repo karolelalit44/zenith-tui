@@ -1,9 +1,9 @@
 import pytest
 
-from server.agents.loop import _format_tool_result
 from server.domain.events import EventKind
 from server.providers.parser import parse_tool_calls
 from server.toolkit.base import ToolResult
+from server.toolkit.executor import format_tool_result
 
 
 class TestResponderSuccess:
@@ -62,27 +62,27 @@ class TestParseToolCalls:
 class TestFormatToolResult:
     def test_format_success(self):
         result = ToolResult(success=True, output="file contents here")
-        formatted = _format_tool_result("file_read", result)
+        formatted = format_tool_result("file_read", result)
         assert "SUCCESS" in formatted
         assert "file_read" in formatted
         assert "file contents here" in formatted
 
     def test_format_failure(self):
         result = ToolResult(success=False, error="File not found")
-        formatted = _format_tool_result("file_read", result)
+        formatted = format_tool_result("file_read", result)
         assert "FAILED" in formatted
         assert "File not found" in formatted
 
     def test_format_truncation(self):
         big_output = "x" * 15000
         result = ToolResult(success=True, output=big_output)
-        formatted = _format_tool_result("bash", result)
+        formatted = format_tool_result("bash", result)
         assert "truncated" in formatted
         assert len(formatted) < 16000
 
     def test_format_with_metadata(self):
         result = ToolResult(success=True, output="ok", metadata={"exit_code": 0})
-        formatted = _format_tool_result("bash", result)
+        formatted = format_tool_result("bash", result)
         assert "Metadata" in formatted
 
 

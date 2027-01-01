@@ -43,30 +43,6 @@ export interface CostSummaryItem {
   total_output: number;
 }
 
-export interface StepTokenUsage {
-  id?: string;
-  session_id: string;
-  step_index: number;
-  input_tokens: number;
-  output_tokens: number;
-  total_tokens: number;
-  cost_usd: number;
-  model: string;
-  provider: string;
-}
-
-/**
- * Mirrors `UsageStore.get_efficiency` exactly. Fields the server stopped
- * reporting are absent rather than declared-and-undefined, so a consumer cannot
- * silently read `NaN` from a key the API never returns.
- */
-export interface EfficiencyMetrics {
-  total_tokens_consumed: number;
-  total_cost_usd: number;
-  final_context_used: number;
-  average_context_utilization: number;
-}
-
 class TokenUsageService extends BaseApiService {
   private stats: TokenUsageStats | null = null;
   private fetchPromise: Promise<TokenUsageStats> | null = null;
@@ -121,27 +97,6 @@ class TokenUsageService extends BaseApiService {
     } catch {
       return [];
     }
-  }
-
-  async fetchStepStats(sessionId: string): Promise<StepTokenUsage[]> {
-    try {
-      const data = await this.get<{ steps: StepTokenUsage[] }>(`/usage/steps/${sessionId}`);
-      return data.steps;
-    } catch {
-      return [];
-    }
-  }
-
-  async fetchEfficiency(sessionId: string): Promise<EfficiencyMetrics | null> {
-    try {
-      return await this.get<EfficiencyMetrics>(`/usage/efficiency/${sessionId}`);
-    } catch {
-      return null;
-    }
-  }
-
-  getStats(): TokenUsageStats | null {
-    return this.stats;
   }
 }
 

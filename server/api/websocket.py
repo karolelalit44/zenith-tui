@@ -130,14 +130,12 @@ class ConnectionManager(TransportService):
 
     def _should_persist(self, event: Event) -> bool:
         return not (
-            event.kind == EventKind.THINKING
+            event.kind in (EventKind.THINKING, EventKind.SESSION_DELETED)
             or (event.kind == EventKind.MESSAGE and event.data.get("partial"))
         )
 
     async def _persist_event(self, session_id: str, event: Event, seq: int) -> None:
-        if not session_id or self._session_service is None:
-            return
-        if not self._should_persist(event):
+        if not session_id or self._session_service is None or not self._should_persist(event):
             return
         try:
             await self._session_service.record_sync_event(
@@ -147,24 +145,6 @@ class ConnectionManager(TransportService):
             logger.warning(
                 "Failed to persist sync event %s (session=%s): %s", event.kind, session_id, exc
             )
-
-    async def schedule_session_event(
-        self, session_id: str, kind: str | EventKind, event_data: dict
-    ) -> None:
-        if isinstance(kind, str):
-            kind_map = {
-                "session.created": EventKind.SESSION_CREATED,
-                "session.paused": EventKind.SESSION_PAUSED,
-                "session.duplicated": EventKind.SESSION_DUPLICATED,
-            }
-            event_kind = kind_map.get(kind)
-            if event_kind is None:
-                logger.warning("Unknown sync event kind: %s", kind)
-                return
-        else:
-            event_kind = kind
-        evt = Event(kind=event_kind, data=event_data, session_id=session_id)
-        await self.send_event(session_id, evt)
 
     async def replay_events(self, session_id: str, websocket: WebSocket) -> int:
         buf = self.event_buffers.get(session_id)
@@ -208,12 +188,19 @@ class ZenithHandler:
         # without a live subscriber every _publish call is a silent no-op and
         # only session.created/paused/duplicated ever reached clients (via the
         # ad-hoc schedule_session_event path, now removed).
-        from server.domain.events import AsyncEventBus
+        from server.domain.events import AsyncEventBus, DeliveryMode
 
         self._event_bus = AsyncEventBus()
         self._bus_task: asyncio.Task | None = None
         self.handlers = MethodHandlers(config, home, registry, self.tool_registry)
         self.handlers.manager = self.manager
+        permission_manager = getattr(self.tool_registry, "permission_manager", None)
+        if permission_manager is not None:
+            async def _permission_emitter(session_id: str, event: Event) -> None:
+                event.session_id = session_id
+                self._event_bus.publish(event, mode=DeliveryMode.BLOCKING)
+
+            permission_manager.set_emitter(_permission_emitter)
         self._session_service = DefaultSessionService(
             session_repo=FileSessionRepository(home),
             message_repo=FileMessageRepository(home),

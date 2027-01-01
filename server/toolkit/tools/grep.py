@@ -91,14 +91,8 @@ def _safe_rel(path: Path, base: Path) -> Path | None:
 
 
 def _build_dir_hints(matches: list[str], top_n: int = 8) -> str:
-    """Summarise which subdirectories contain the most matches.
-
-    Gives the agent a concrete scoping hint when a broad grep returns too many
-    results, so it can re-run with ``path`` narrowed to the relevant subdir.
-    """
     dir_counts: Counter[str] = Counter()
     for m in matches:
-        # match format: "relative/path:line: content"
         parts = m.split(":", 1)
         if parts:
             p = Path(parts[0])
@@ -144,8 +138,6 @@ def _is_binary_file(path: Path) -> bool:
 
 
 def _iter_source_files(root: Path, base: Path, matcher: ZenithIgnoreMatcher):
-    """Yield non-ignored files under root, pruning ignored directories before
-    descending so large vendored trees are never walked at all."""
     if root.is_file():
         rel = _safe_rel(root, base)
         if rel is not None and not matcher.is_ignored(rel) and not _is_binary_file(root):
@@ -174,12 +166,6 @@ def _iter_source_files(root: Path, base: Path, matcher: ZenithIgnoreMatcher):
             candidate = Path(entry.path)
             if candidate.suffix.lower() in _BINARY_EXTENSIONS:
                 continue
-            # The extension check above is a cheap pre-filter, not a verdict: an
-            # extensionless binary (a Windows .exe with no suffix, a data blob, a
-            # Makefile) passes it and would then be decoded with
-            # errors="replace" and scanned as text, putting mojibake into match
-            # output. The single-file path already sniffs content; the walk must
-            # too, or a recursive grep reports binary content as a text hit.
             if not _is_binary_file(candidate):
                 yield candidate
         stack.extend(reversed(dirs))
@@ -191,7 +177,6 @@ def _cached_regex(pattern: str, flags: int = re.IGNORECASE) -> re.Pattern[str]:
 
 
 def _matches_glob(path: Path, pattern: str) -> bool:
-    """Return True when *path* matches a shell glob pattern."""
     for candidate in _expand_braces(pattern):
         if path.match(candidate):
             return True
@@ -208,25 +193,11 @@ def _preview(text: str, limit: int = 300) -> str:
 def _render_with_context(
     grouped: dict[str, list[tuple[int, str]]], base: Path, context: int
 ) -> list[str]:
-    """Render matches with surrounding lines, merging overlapping windows.
-
-    Without this, a model that needs to see three lines around each hit issues
-    one ``file_read`` per match. A search returning twenty matches therefore
-    costs twenty extra round trips, which is the single largest source of
-    avoidable token spend in a search-driven workflow — and the reason
-    ``rg -C3`` through a shell was faster in practice despite being the
-    discouraged path.
-
-    Each file is read once, only the byte range covering the requested windows
-    is materialised, and adjacent windows are merged so an overlapping pair is
-    not printed twice.
-    """
     out: list[str] = []
     for rel, entries in sorted(grouped.items()):
         try:
             lines = (base / rel).read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
-            # Fall back to the bare match if the file cannot be re-read.
             out.extend(f"{rel}:{n}: {_preview(t)}" for n, t in sorted(entries))
             continue
 
@@ -350,13 +321,9 @@ class GrepTool(BaseTool):
             return ToolResult(
                 success=False,
                 error=f"Search path not found: {search_path}. {hint['hint']}",
-                metadata=hint,
+                metadata=dict(hint),
             )
 
-        # The pattern is always compiled locally, even when ripgrep will do the
-        # searching. That gives one place where a malformed pattern is reported,
-        # and it guarantees the pure-Python fallback and the ripgrep path apply
-        # identical semantics instead of two different ones.
         if literal:
             regex = re.compile(re.escape(pattern), flags)
             is_literal = True
@@ -412,15 +379,13 @@ class GrepTool(BaseTool):
                                 break
                     if len(backend_matches) >= max_matches:
                         break
-            # A match whose path cannot be expressed inside the workspace is
-            # dropped rather than reported with its absolute path: echoing one
-            # leaks the host's directory layout, and glob already drops the same
-            # results, so the two tools disagreed about what is visible.
             grouped: dict[str, list[tuple[int, str]]] = {}
             for match in backend_matches:
                 try:
                     rel = str(Path(match.path).resolve().relative_to(base))
                 except ValueError:
+                    continue
+                if match.line_number is None:
                     continue
                 grouped.setdefault(rel, []).append((match.line_number, match.text))
 
@@ -453,7 +418,6 @@ class GrepTool(BaseTool):
             output_lines: list[str] = []
             if truncated and files_searched > 20:
                 output_lines.append(_build_dir_hints(matches))
-                # Add actionable narrowing instruction
                 top_dirs = sorted(
                     {
                         m.split(":", 1)[0].split("/")[0] + "/"

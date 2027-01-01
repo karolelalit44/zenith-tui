@@ -5,13 +5,14 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
-from server.api import validation_state
 from server.config.constants import (
     DEFAULT_CONTEXT_WINDOW,
     DEFAULT_LLM_MAX_TOKENS,
     DEFAULT_LLM_TEMPERATURE,
+    default_max_tokens_for_context,
 )
-from server.providers.validation import validate_provider
+from server.providers.runtime_context import get_runtime_context_window
+from server.providers.validation import get_validation_status, validate_provider
 from server.storage import StorageHome, load_catalog, resolve_home
 from server.storage.provider_config import (
     read_provider_config_full,
@@ -21,6 +22,7 @@ from server.storage.provider_config import (
 )
 
 from .schemas import (
+    UNCONFIGURED,
     ProviderCatalogItem,
     ProviderInfo,
     ProviderListResponse,
@@ -42,25 +44,12 @@ def _make_model_info(m: dict[str, Any]) -> ProviderModelInfo:
         max_output_tokens=m.get("max_output_tokens"),
         description=m.get("description") or "",
         is_default=bool(m.get("is_default")),
-        parameters=m.get("parameters"),
-        architecture=m.get("architecture"),
-        input_modalities=m.get("input_modalities"),
-        output_modalities=m.get("output_modalities"),
-        tags=[str(t) for t in m.get("tags", [])] if m.get("tags") else [],
         model_capabilities=m.get("model_capabilities") or {},
-        speed_tier=m.get("speed_tier"),
-        best_for=m.get("best_for") or [],
         pricing=m.get("pricing") or {},
     )
 
 
 def _is_provider_configured(p: dict[str, Any], cat: dict[str, Any], has_key: bool) -> bool:
-    """Whether the provider is USABLE, which is not the same as "has a key".
-
-    A local model or a self-hosted base_url is usable with no API key at all;
-    keying `connected` off `has_api_key` alone reported those as disconnected
-    and disagreed with what the loop could actually run.
-    """
     if bool(cat.get("requires_api_key", True)):
         return has_key
     if not str(p.get("model") or "").strip():
@@ -75,8 +64,7 @@ def build_provider_info(
 ) -> ProviderInfo:
     cat = catalog.get("providers", {}).get(pid) or {}
     has_key = bool(p.get("has_api_key"))
-    configured = _is_provider_configured(p, cat, has_key)
-    status = validation_state.get_status(pid, configured)
+    status = get_validation_status(pid, _is_provider_configured(p, cat, has_key))
     options: dict[str, Any] = {
         k: v
         for k, v in cat.items()
@@ -97,6 +85,14 @@ def build_provider_info(
         if not mid or mid in models:
             continue
         models[mid] = _make_model_info(m)
+    if pid in {"local_llm", "openai_compatible"}:
+        base_url = str(p.get("base_url") or cat.get("base_url") or "")
+        active_model = str(p.get("model") or "")
+        runtime_context = get_runtime_context_window(base_url, active_model)
+        if runtime_context is not None:
+            for model_id, model_info in models.items():
+                if not active_model or model_id == active_model:
+                    model_info.context_window = runtime_context
     return ProviderInfo(
         id=pid,
         name=cat.get("name") or p.get("name") or pid,
@@ -111,7 +107,7 @@ def build_provider_info(
         has_api_key=has_key,
         api_key_masked=p.get("api_key_masked") or "",
         validation_status=status,
-        last_validation_error=validation_state.get_last_error(pid) if status == "failed" else "",
+        last_validation_error="",
         is_active=pid == active_provider or bool(p.get("is_active")),
         model=p.get("model") or "",
         models=models,
@@ -144,21 +140,9 @@ def get_provider_list(home: StorageHome | None = None) -> ProviderListResponse:
         active, providers_dict = read_provider_config_full(home)
     except Exception as e:
         logger.warning("get_provider_list: read failed: %s", e)
-    ids = list(catalog.get("providers", {}).keys())
-    for pid in providers_dict:
-        if pid not in ids:
-            ids.append(pid)
-    infos: list[ProviderInfo] = []
-    connected: list[str] = []
-    for pid in ids:
-        p = providers_dict.get(pid, {})
-        info = build_provider_info(pid, p, catalog, active or "")
-        infos.append(info)
-        # `build_provider_info` already applied the usability predicate and folded
-        # it into `validation_status`; recomputing it here meant two owners of one
-        # rule evaluating it twice per provider.
-        if info.validation_status != validation_state.UNCONFIGURED:
-            connected.append(pid)
+    ids = list(dict.fromkeys([*catalog.get("providers", {}).keys(), *providers_dict.keys()]))
+    infos = [build_provider_info(pid, providers_dict.get(pid, {}), catalog, active or "") for pid in ids]
+    connected = [info.id for info in infos if info.validation_status != UNCONFIGURED]
     return ProviderListResponse(
         all=infos, active=active or "", connected=connected, max_context_tokens=max_context_tokens
     )
@@ -166,27 +150,16 @@ def get_provider_list(home: StorageHome | None = None) -> ProviderListResponse:
 
 def get_provider_catalog(home: StorageHome | None = None) -> list[ProviderCatalogItem]:
     home = home or _default_home()
-    catalog = load_catalog(home)
-    providers = catalog.get("providers", {})
-    items: list[ProviderCatalogItem] = []
-    for pid in providers:
-        entry = providers[pid]
-        items.append(
-            ProviderCatalogItem(
-                id=pid,
-                name=entry.get("name") or pid,
-                type="custom" if entry.get("custom_flow") else "default",
-                base_url=entry.get("base_url") or "",
-            )
+    providers = load_catalog(home).get("providers", {})
+    return [
+        ProviderCatalogItem(
+            id=pid,
+            name=entry.get("name") or pid,
+            type="custom" if entry.get("custom_flow") else "default",
+            base_url=entry.get("base_url") or "",
         )
-    seen: set[str] = set()
-    ordered: list[ProviderCatalogItem] = []
-    for item in items:
-        if item.id in seen:
-            continue
-        seen.add(item.id)
-        ordered.append(item)
-    return ordered
+        for pid, entry in providers.items()
+    ]
 
 
 def get_provider_models(
@@ -221,13 +194,26 @@ def set_provider_model(
     if not model:
         raise ValueError("Model is required.")
     existing = read_providers(home).get(provider_id, {})
+    runtime_context = (
+        get_runtime_context_window(existing.get("base_url", ""), model)
+        if provider_id in {"local_llm", "openai_compatible"}
+        else None
+    )
+    context_window = runtime_context or int(
+        existing.get("max_tokens", DEFAULT_LLM_MAX_TOKENS)
+    )
+    max_tokens = (
+        default_max_tokens_for_context(context_window)
+        if runtime_context is not None
+        else int(existing.get("max_tokens", DEFAULT_LLM_MAX_TOKENS))
+    )
     save_provider_config(
         home,
         provider=provider_id,
         api_key=existing.get("api_key", ""),
         model=model,
         base_url=existing.get("base_url", ""),
-        max_tokens=existing.get("max_tokens", DEFAULT_LLM_MAX_TOKENS),
+        max_tokens=max_tokens,
         temperature=existing.get("temperature", DEFAULT_LLM_TEMPERATURE),
         set_active=True,
     )
@@ -238,7 +224,7 @@ def set_provider_model(
             {
                 "id": model,
                 "name": model,
-                "context_window": DEFAULT_CONTEXT_WINDOW,
+                "context_window": runtime_context or DEFAULT_CONTEXT_WINDOW,
                 "description": "",
                 "is_default": False,
             }

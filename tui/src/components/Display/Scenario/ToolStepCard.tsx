@@ -18,8 +18,7 @@ import {
 } from '../../../constants/toolDisplay';
 import { useTheme } from '../../../theme/ThemeContext';
 import type { ToolStepEvent } from '../../../types/scenario';
-import { stripAnsi } from '../../../utils/ansi';
-import { countWord, formatDuration } from '../../../utils/text';
+import { countWord, formatDuration, stripAnsi } from '../../../utils/text';
 import { getWorkspaceFolderName, toWorkspaceRelative } from '../../../utils/workspacePath';
 import { LiveElapsed } from '../../ui/LiveElapsed';
 import { Spinner } from '../../ui/Spinner';
@@ -29,7 +28,6 @@ import { ERROR_TONE_MARKER, type ErrorTone, formatErrorSummary } from './errorSu
 import { buildUnifiedDiff, FileDiffBlock } from './FileDiffBlock';
 import { WebResearchCard } from './WebResearchCard';
 
-/** Shape of the metadata payload the server attaches to explore results. */
 interface ExploreMeta {
   crewmate_name?: string;
   crewmate_role?: string;
@@ -67,19 +65,13 @@ function readExploreMeta(metadata: Record<string, unknown> | undefined): Explore
   };
 }
 
-/**
- * WP5 crewmate card for `explore` missions: a modern, compact dossier for
- * the dispatched crewmate — identity header, live elapsed while flying, then
- * confidence chips + summary once the report lands.
- */
 const ExploreCrewCard: React.FC<{
   event: ToolStepEvent;
   isPending: boolean;
   state: ExecutionState;
-  elapsedMs: number;
   context?: EventRenderContext;
   metaPill: React.ReactNode;
-}> = React.memo(({ event, isPending, state, elapsedMs, metaPill }) => {
+}> = React.memo(({ event, isPending, state, metaPill }) => {
   const { theme } = useTheme();
   const meta = readExploreMeta(event.metadata);
   const crewmateName = meta.crewmate_name ?? 'Apogee';
@@ -101,7 +93,6 @@ const ExploreCrewCard: React.FC<{
         ? theme.colors.status.warning
         : theme.colors.border.muted;
 
-  /** Confidence chips: one glance = report trustworthiness. */
   const chips: { color: string; glyph: string; label: string }[] = [];
   if ((meta.verified_count ?? 0) > 0)
     chips.push({ color: theme.colors.status.success, glyph: '●', label: `${meta.verified_count} verified` });
@@ -125,7 +116,7 @@ const ExploreCrewCard: React.FC<{
         paddingX={1}
         paddingY={0}
       >
-        {/* Crewmate header: diamond sigil · name · role · thoroughness pill */}
+        {}
         <Box flexDirection="row" alignItems="center" width="100%" flexWrap="nowrap">
           <Text
             color={isPending ? theme.colors.status.info : ok ? theme.colors.status.success : theme.colors.status.error}
@@ -149,7 +140,7 @@ const ExploreCrewCard: React.FC<{
           {metaPill}
         </Box>
 
-        {/* Mission line: status glyph ❯ objective */}
+        {}
         <Box flexDirection="row" alignItems="center">
           <Text
             color={isPending ? theme.colors.status.info : ok ? theme.colors.status.success : theme.colors.status.error}
@@ -162,7 +153,7 @@ const ExploreCrewCard: React.FC<{
           </Text>
         </Box>
 
-        {/* Confidence chips row */}
+        {}
         {!isPending && ok && chips.length > 0 ? (
           <Box flexDirection="row" paddingLeft={2} columnGap={2}>
             {chips.map((chip) => (
@@ -174,7 +165,7 @@ const ExploreCrewCard: React.FC<{
           </Box>
         ) : null}
 
-        {/* Report summary (capped excerpt of the structured findings text) */}
+        {}
         {!isPending && ok && summary ? (
           <Box flexDirection="column" paddingLeft={2}>
             <Text color={theme.colors.code.output} wrap="truncate-end">
@@ -183,7 +174,7 @@ const ExploreCrewCard: React.FC<{
           </Box>
         ) : null}
 
-        {/* Affected files footer */}
+        {}
         {!isPending && ok && meta.affected_files && meta.affected_files.length > 0 ? (
           <Box paddingLeft={2}>
             <Text color={theme.colors.text.dim} wrap="truncate-end">
@@ -192,9 +183,7 @@ const ExploreCrewCard: React.FC<{
           </Box>
         ) : null}
 
-        {/* Failure context. Cancelled missions show only an explicit error; a failed
-        mission whose error is empty falls back to its (actionable) output —
-        e.g. a "[explore] timed_out" report that previously rendered as nothing. */}
+        {}
         {!isPending && !ok
           ? (() => {
               const failureText =
@@ -224,14 +213,12 @@ const ExploreCrewCard: React.FC<{
 });
 ExploreCrewCard.displayName = 'ExploreCrewCard';
 
-/** Cap on how many stdout lines are rendered inside the terminal window. */
 const MAX_OUTPUT_LINES = 50;
-/** Shell output lines kept in preview (generic for all command results). */
+
 const SHELL_OUTPUT_LINES = 6;
-/** Generic informational tools keep only a tiny excerpt. */
+
 const GENERIC_OUTPUT_PREVIEW_LINES = 4;
 
-/** Execution lifecycle glyphs — one visual language across every card. */
 type ExecutionState = 'running' | 'success' | 'failed' | 'cancelled';
 
 function isExecutionInterrupted(event: ToolStepEvent): boolean {
@@ -258,7 +245,6 @@ function isToolStatusBoilerplate(line: string): boolean {
   return trimmed.startsWith('[Tool:') && trimmed.includes('| Status:') && trimmed.endsWith(']');
 }
 
-/** Format raw command output: strip ANSI codes, boilerplate headers, normalize line endings, trim trailing blanks, and cap to size. */
 function formatCommandOutput(output: string, maxLines = MAX_OUTPUT_LINES): string {
   const sanitized = stripAnsi(output)
     .replace(/\r\n/g, '\n')
@@ -273,7 +259,6 @@ function formatCommandOutput(output: string, maxLines = MAX_OUTPUT_LINES): strin
   return `${kept}\n… ${lines.length - maxLines} more lines`;
 }
 
-/** Collapse a multi-line command to its first line, signalling truncation. */
 function collapseFirstLine(text: string): string {
   const line = text.split('\n')[0].trim();
   return text.includes('\n') ? `${line} …` : line;
@@ -288,8 +273,6 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
   const { theme } = useTheme();
   const isPending = Boolean(event.pending && context?.isRunning && !context?.isHistorical);
 
-  // Live elapsed time must measure from the tool step's own start, not from app
-  // mount (the shared animation tick only re-renders; it is not a clock).
   const pendingStartRef = useRef<Map<string, number>>(new Map());
   const startedAt = isPending ? (pendingStartRef.current.get(event.id) ?? Date.now()) : undefined;
   if (isPending && startedAt !== undefined) {
@@ -301,16 +284,11 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
 
   const state = resolveExecutionState(event, isPending);
   const isSuccess = state === 'success';
-  // One tone drives glyph, colour, header text and detail marker. Deriving them
-  // separately is how a recoverable miss ended up wearing the hard-failure
-  // chrome with only its detail line corrected.
   const recoverableMiss = isRecoverableMiss(event.metadata);
   const tone: ErrorTone = recoverableMiss ? 'miss' : 'error';
   const failureColor = recoverableMiss ? theme.colors.text.muted : theme.colors.status.error;
   const failureGlyph = ERROR_TONE_MARKER[tone];
 
-  // Universal duration: server stamps metadata.duration_ms on every tool
-  // result; while running we count wall-clock from the row's own mount.
   const metaDurMs =
     typeof event.metadata?.duration_ms === 'number' ? Math.max(0, event.metadata.duration_ms) : undefined;
   const durationSec = metaDurMs !== undefined ? metaDurMs : isPending ? elapsedMs : 0;
@@ -331,7 +309,6 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
   const hasTextHeader = textTrimmed.length > 0 && !isGenericTemplate;
   const headerText = (hasTextHeader ? event.text : `${verb}${primary ? ` ${primary.value}` : ''}`) || '';
 
-  /** Status glyph column shared by every branch — one coherent language. */
   const statusGlyph = (() => {
     if (isPending) {
       return (
@@ -354,7 +331,6 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
     );
   })();
 
-  /** Right-aligned meta pill: duration (+ repeat badge), used by all branches. */
   const metaPill = (
     <>
       {repeatCount > 0 ? (
@@ -394,16 +370,7 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
       event.metadata?.render_code,
   );
 
-  // Resolve the diff/content to render underneath the header. Prefer a
-  // server-captured unified diff (params.diff or metadata.diff), then client-computed
-  // hunk diff for edits.
   const diffOrContent = (() => {
-    // The server already captures a real git-native diff for file_write, and it
-    // is the only way the user can review what a whole-file write replaced. The
-    // previous blanket suppression threw that away, so a created or rewritten
-    // file showed a bare "Create x" with nothing to check it against. The
-    // suppression is kept for the untracked-brand-new case, where the diff is
-    // just the file's own content repeated back.
     const serverDiff = typeof event.metadata?.diff === 'string' ? event.metadata.diff : '';
     if (isCreateFile && !explicitlyRequested) {
       const overwroteExisting = event.metadata?.overwritten === true;
@@ -441,8 +408,6 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
     const meta = event.metadata ?? {};
     const exitCode = typeof meta.exit_code === 'number' ? meta.exit_code : undefined;
 
-    // Dedicated-tool bypass refusals are not real failures — render as compact
-    // inline hint instead of a full terminal error card to avoid noisy `✗ Refused` blocks.
     const isDedicatedBypassRefusal =
       !isPending && !isSuccess && typeof event.error === 'string' && event.error.includes('Refused: Do not use shell');
     if (isDedicatedBypassRefusal) {
@@ -460,7 +425,6 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
       );
     }
 
-    // Border colour carries the execution state: info while pending, warning if cancelled, neutral muted when completed.
     const borderColor = isPending
       ? theme.colors.status.info
       : state === 'cancelled'
@@ -488,7 +452,7 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
           paddingX={1}
           paddingY={0}
         >
-          {/* Terminal Window Header Bar: Window Dots + Relative Folder:Branch + Duration */}
+          {}
           <Box flexDirection="row" alignItems="center" width="100%" flexWrap="nowrap">
             <Box flexDirection="row" alignItems="center" flexGrow={1} flexShrink={1} overflow="hidden">
               <Text color={theme.colors.decorative.trafficLight.red}>● </Text>
@@ -510,7 +474,7 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
             {metaPill}
           </Box>
 
-          {/* Terminal Body Prompt Line: Generic prompt icon + Command String (no success/failure verdict) */}
+          {}
           <Box flexDirection="row" alignItems="center">
             {isPending ? (
               <Text color={theme.colors.status.info} bold>
@@ -531,7 +495,7 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
             </Text>
           </Box>
 
-          {/* Command execution response text (generic height-truncated preview) */}
+          {}
           {!isPending && cmdOutputText.trim().length > 0 ? (
             <Box flexDirection="column" paddingLeft={2} marginTop={0} marginBottom={0}>
               <Text color={theme.colors.code.output} wrap="truncate-end">
@@ -566,21 +530,10 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
     );
   }
 
-  /** WP5: dedicated crewmate card for explore missions. */
   if (toolKey === EXPLORE_TOOL) {
-    return (
-      <ExploreCrewCard
-        event={event}
-        isPending={isPending}
-        state={state}
-        elapsedMs={elapsedMs}
-        context={context}
-        metaPill={metaPill}
-      />
-    );
+    return <ExploreCrewCard event={event} isPending={isPending} state={state} context={context} metaPill={metaPill} />;
   }
 
-  /** Modern interactive card for list_dir / ls / dir results. */
   if (LIST_DIR_TOOL_SET.has(toolKey)) {
     return (
       <DirectoryListingCard
@@ -594,12 +547,10 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
     );
   }
 
-  /** Medium of A2+A3 Dossier — dense + modern pills, no boxes, 1.5 lines. */
   if (toolKey === 'websearch' || toolKey === 'webfetch') {
     return <WebResearchCard event={event} context={context} />;
   }
 
-  /** Modern capabilities dossier — grouped, color-coded, professional. */
   if (toolKey === 'discover_capabilities') {
     const raw = event.output || '';
     const lines = raw
@@ -710,9 +661,6 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
     (typeof event.metadata?.result === 'string' ? event.metadata.result : '') ||
     '';
 
-  // A patch names its files in metadata.files, not in a single primary param, so
-  // it previously rendered as a bare "Patch" with no filename — which also cost
-  // the block its language detection, since the title drives that.
   const patchTitle = (() => {
     if (toolKey !== 'apply_patch' && toolKey !== 'patch') return null;
     const files = event.metadata?.files;
@@ -726,7 +674,6 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
     return null;
   })();
 
-  // Inline result counts keep read/search rows to ONE line total.
   const inlineCount = (() => {
     if (!isSuccess || isPending || outputText.trim().length === 0) return '';
     const count = outputText.split('\n').filter((l) => l.trim()).length;
@@ -735,12 +682,6 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
     return '';
   })();
 
-  // A read is summarised from the server's own metadata rather than by counting
-  // the lines that came back. Counting output lines reports the size of the
-  // window, not the file: a 250-line read of a 10,000-line file claimed
-  // "250 lines", which is the one number the user most needs to be accurate.
-  // The cache flag is shown too, so a repeated read is visibly cheap rather
-  // than silently identical.
   const readSummary = (() => {
     if (!isFileRead || !isSuccess || isPending) return '';
     const meta = event.metadata ?? {};
@@ -754,7 +695,7 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
 
   return (
     <Box flexDirection="column" width="100%" marginBottom={1} paddingX={1}>
-      {/* Tool Header Row */}
+      {}
       <Box flexDirection="row" alignItems="center" width="100%" flexWrap="nowrap">
         {!isFileDelete ? statusGlyph : null}
         <Box flexGrow={1} flexShrink={1} overflow="hidden">
@@ -864,7 +805,7 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
         </Box>
         {metaPill}
       </Box>
-      {/* Failure / cancellation context line */}
+      {}
       {!isPending && !isSuccess && event.error ? (
         <Box paddingLeft={2}>
           <Text color={state === 'cancelled' ? theme.colors.status.warning : failureColor} wrap="truncate-end">
@@ -872,22 +813,17 @@ export const ToolStepCard: React.FC<ToolStepCardProps> = React.memo(({ event, co
           </Text>
         </Box>
       ) : null}
-      {/* Unified Git Native Diff / Plain Code Box (file_write, file_edit, multi_edit) */}
+      {}
       {isFileMutation && !isPending && isSuccess && diffOrContent ? (
         <FileDiffBlock
           diffOrContent={diffOrContent}
           title={
             patchTitle ?? (primary?.value ? toWorkspaceRelative(primary.value, context?.workspaceName) : undefined)
           }
-          // Reuses the existing "expand details" toggle (ctrl+E), which already
-          // reaches every card through the render context. A capped diff that
-          // cannot be uncapped is a summary pretending to be a diff, and the
-          // toggle that expands warnings and errors is the natural control for
-          // it — inventing a second key would have split one idea across two.
           expanded={context?.expandedWarnings === true}
         />
       ) : null}
-      {/* Non-shell informational tools keep a small capped output excerpt */}
+      {}
       {!isFileMutation &&
       !isPending &&
       isSuccess &&

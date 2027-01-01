@@ -1,13 +1,3 @@
-"""Atomic file primitives for the file-based storage layer.
-
-Every mutable JSON document is written via :func:`write_json_atomic`
-(unique tempfile -> fsync -> os.replace) with a ``.bak`` sibling holding
-the *previous known-good* content (written atomically before the replace),
-so external corruption of the primary can always be rolled back one
-version. JSONL files are strictly append-only except when an explicit
-rewrite is requested (compaction, tool-event stripping), which goes
-through the atomic replace path.
-"""
 
 from __future__ import annotations
 
@@ -49,7 +39,6 @@ def _target_lock(path: Path) -> threading.RLock:
 
 
 def _tmp_name(target: Path) -> Path:
-    """Unique-per-write temp name: PID + random suffix (thread/process safe)."""
     return target.with_name(f".{target.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
 
 
@@ -84,17 +73,12 @@ def _replace_with_fsync(tmp: Path, target: Path, *, fsync: bool) -> None:
 
 
 def _write_previous_to_bak(path: Path, *, fsync: bool) -> None:
-    """Snapshot the *current* (pre-replace) content into ``path.bak``.
-
-    Runs atomically (own temp + replace) BEFORE the main replace so the
-    backup always holds the last known-good version, never a torn mix.
-    """
     bak = path.with_suffix(path.suffix + ".bak")
     tmp = _tmp_name(bak)
     try:
         data = path.read_bytes()
     except FileNotFoundError:
-        return  # first write ever — no previous version to keep
+        return
     except OSError as exc:
         logger.warning("Backup read failed for %s: %s", path, exc)
         return
@@ -121,14 +105,6 @@ def write_json_atomic(
     fsync: bool = True,
     private: bool = False,
 ) -> None:
-    """Atomically replace ``path`` with ``data`` serialized as JSON.
-
-    The previous known-good content is kept in a ``.bak`` sibling (updated
-    atomically before the swap), enabling one-version rollback when the
-    primary is later corrupted externally. With ``private=True`` the file
-    is restricted to the owner on POSIX (0o600); no guarantee is claimed
-    on platforms where the mode cannot be enforced.
-    """
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, indent=2, ensure_ascii=False, default=str)
     tmp = _tmp_name(path)
@@ -143,8 +119,6 @@ def write_json_atomic(
                 os.chmod(tmp, 0o600)
             except OSError as exc:
                 logger.warning("Could not restrict permissions on %s: %s", path, exc)
-        # One critical section for backup-read + swap: another writer can
-        # never observe (or replace under) an open primary.
         with _target_lock(path):
             if backup:
                 _write_previous_to_bak(path, fsync=fsync)
@@ -158,12 +132,6 @@ def write_json_atomic(
 
 
 def read_json(path: Path, default: Any = None) -> Any:
-    """Read a JSON document, tolerating absence and corruption.
-
-    Falls back to the ``.bak`` sibling (last known-good version) when the
-    primary is corrupt, then to ``default``. Every fallback is logged;
-    contents are never logged.
-    """
     bak = path.with_suffix(path.suffix + ".bak")
     for candidate, role in ((path, "primary"), (bak, "backup")):
         try:
@@ -177,7 +145,6 @@ def read_json(path: Path, default: Any = None) -> Any:
 
 
 def append_jsonl_sync(path: Path, record: dict) -> None:
-    """Append one JSON line; caller is expected to hold the storage lock."""
     path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(record, ensure_ascii=False, default=str)
     with open(path, "a", encoding="utf-8", newline="\n") as f:
@@ -187,7 +154,6 @@ def append_jsonl_sync(path: Path, record: dict) -> None:
 
 
 def rewrite_jsonl_atomic(path: Path, records: Iterable[dict[str, Any]]) -> int:
-    """Replace the whole JSONL file atomically; returns record count."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     for rec in records:
@@ -209,13 +175,6 @@ def rewrite_jsonl_atomic(path: Path, records: Iterable[dict[str, Any]]) -> int:
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read all records from a JSONL file.
-
-    A missing file yields ``[]``. A corrupt/partial trailing line (crash
-    during append) is skipped with a logged warning. Other OS-level read
-    failures PROPAGATE: callers must never mistake an I/O error for an
-    empty log, or a subsequent rewrite would destroy valid history.
-    """
     out: list[dict[str, Any]] = []
     if not path.exists():
         return out

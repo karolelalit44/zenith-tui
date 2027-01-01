@@ -1,6 +1,7 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from server.agents.simple_loop import SimpleLoop
 from server.api.server import create_app
 from server.api.websocket import ZenithHandler
 from server.config.providers import ProviderConfig
@@ -83,7 +84,7 @@ async def test_e2e_session_create(test_config, test_home, test_registry):
 @pytest.mark.asyncio
 async def test_e2e_prompt_processing(test_config, test_home, test_registry):
     ZenithHandler(test_config, test_home, test_registry)
-    agent = __import__("server.agents.loop", fromlist=["AgentLoop"]).AgentLoop(
+    agent = SimpleLoop(
         test_config, EchoProvider()
     )
     events = []
@@ -112,7 +113,7 @@ async def test_e2e_full_workflow(test_config, test_home, test_registry):
     history = await handler.message_repo.get_by_session(session.id)
     assert len(history) == 1
     assert history[0].content == "Test prompt"
-    agent = __import__("server.agents.loop", fromlist=["AgentLoop"]).AgentLoop(
+    agent = SimpleLoop(
         test_config, EchoProvider()
     )
     events = []
@@ -213,7 +214,7 @@ async def test_e2e_websocket_session_and_prompt(test_config, test_home, test_reg
     await handler.message_repo.create(user_msg)
     history = await handler.message_repo.get_by_session(session.id)
     assert len(history) == 1
-    agent = __import__("server.agents.loop", fromlist=["AgentLoop"]).AgentLoop(
+    agent = SimpleLoop(
         test_config, EchoProvider()
     )
     events = []

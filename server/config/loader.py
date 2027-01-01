@@ -1,17 +1,4 @@
-"""Layered configuration loader.
-
-Precedence (highest wins):
-  1. CLI / constructor overrides  — passed directly to ``AppSettings(...)``.
-  2. environment variables        — ``ZENITH_*`` scalars plus ``ZENITH_HOOKS`` JSON.
-  3. config file (storage)        — provider/model catalog + ``user_profile.json``
-                                   (active provider, api keys, per-provider settings).
-  4. code defaults                — ``AppSettings.field_defaults`` / ``constants.py``.
-
-``load_config()`` merges the storage file (3) with env overrides (2) into a typed
-``AppSettings`` object.  Callers that need CLI/constructor precedence pass values
-directly to the returned ``AppSettings`` (or ``model_copy(update=...)``) so their
-override beats everything below it.
-"""
+"""Layered configuration loader."""
 
 import json
 import logging
@@ -236,25 +223,6 @@ def _validate_config(settings: AppSettings) -> None:
             warnings.append(f"Cannot create storage home '{home_dir}': {e}")
     for warning in warnings:
         logger.warning("Config: %s", warning)
-    _warn_on_legacy_database(settings)
-
-
-def _warn_on_legacy_database(settings: AppSettings) -> None:
-    """Point out a pre-migration SQLite file that is intentionally unused."""
-    candidates = (
-        Path.cwd() / "data" / "zenith.db",
-        Path(settings.workspace_root) / "data" / "zenith.db",
-        Path(settings.home_dir) / "zenith.db",
-    )
-    for candidate in candidates:
-        if candidate.exists():
-            logger.warning(
-                "Found legacy database %s — it is NO LONGER USED. All state now "
-                "lives under the storage home '%s'. The old sessions/history in "
-                "the database are intentionally not migrated.",
-                candidate,
-                settings.home_dir,
-            )
 
 
 def create_default_config(workspace_root: str = ".") -> Path:

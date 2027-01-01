@@ -27,8 +27,8 @@ from server.toolkit.errors import (
     IO_ERROR,
     IS_DIRECTORY,
     LOCKED,
-    NOT_FOUND,
     NO_SPACE,
+    NOT_FOUND,
     PERMISSION,
     READ_ONLY,
     classify,
@@ -41,7 +41,6 @@ from server.toolkit.tools.file_delete import FileDeleteTool
 from server.toolkit.tools.file_edit import FileEditTool
 from server.toolkit.tools.file_read import FileReadTool
 from server.toolkit.tools.file_write import FileWriteTool
-
 
 # --------------------------------------------------------------------------
 # P1.1  Edit receipts

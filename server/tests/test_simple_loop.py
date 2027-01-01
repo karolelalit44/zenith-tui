@@ -363,8 +363,7 @@ async def test_every_prompt_keeps_its_tool_surface(test_config, prompt):
 
 @pytest.mark.asyncio
 async def test_plan_mode_with_pending_todos_marked_completed(test_config):
-    """In PLAN_MODE, generating a todo list with pending tasks is the desired deliverable, so completed must be True."""
-    from server.config.constants.agent import PLAN_MODE
+    from server.config.constants import PLAN_MODE
 
     provider = _EchoProvider(
         [
@@ -405,7 +404,7 @@ async def test_loop_folds_tool_schema_tokens_into_occupancy(test_config):
 async def test_build_turn_offers_delegation_without_being_asked(test_config, monkeypatch):
     """When configured in seed_tools, delegation is offered on turn 1 without being asked;
     by default discovery tools are offered for on-demand loading."""
-    from server.config.settings import AGENT_MODES, BUILD_MODE, AgentModeConfig, CORE_BUILD_TOOLS
+    from server.config.settings import AGENT_MODES, BUILD_MODE, CORE_BUILD_TOOLS, AgentModeConfig
 
     captured_tools = []
     captured_choices = []

@@ -21,7 +21,6 @@ function modelFromInfo(info: ProviderModelInfo): ModelInfo {
     name: info.name,
     description: info.description || undefined,
     context_window: info.context_window,
-    is_default: info.is_default,
   };
 }
 
@@ -74,7 +73,6 @@ export class ProviderRepository extends BaseApiService {
     return this.fetchProviderList(force);
   }
 
-  /** Fetch the lightweight provider catalog (id/name/type only — no models). */
   public async fetchProviderCatalog(): Promise<ProviderCatalogItem[]> {
     try {
       const data = await this.get<ProviderCatalogItem[]>('/providers', {
@@ -85,7 +83,6 @@ export class ProviderRepository extends BaseApiService {
     return [];
   }
 
-  /** Fetch a page of models for a provider from the backend. */
   public async fetchModels(providerId: ProviderId, offset = 0, limit = 50): Promise<ProviderModelListResponse> {
     try {
       const data = await this.get<ProviderModelListResponse>(
@@ -97,7 +94,6 @@ export class ProviderRepository extends BaseApiService {
     return { models: [], total: 0, offset, limit };
   }
 
-  /** Fetch every model for a provider (loops over backend pagination). */
   public async fetchAllModels(providerId: ProviderId): Promise<ProviderModelInfo[]> {
     const chunk = 100;
     let offset = 0;
@@ -184,7 +180,7 @@ export class ProviderRepository extends BaseApiService {
     if (!info) return undefined;
 
     const models = Object.values(info.models ?? {}).map(modelFromInfo);
-    const defaultModel = info.model || models.find((m) => m.is_default)?.id || models[0]?.id || '';
+    const defaultModel = info.model || models[0]?.id || '';
 
     return {
       id: info.id,

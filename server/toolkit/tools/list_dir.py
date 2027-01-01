@@ -63,9 +63,6 @@ class ListDirTool(BaseTool):
             dirs: list[str] = []
             files: list[str] = []
             ignored_skipped = 0
-            # os.scandir yields DirEntry with cached stat — one syscall per entry
-            # vs os.listdir + is_dir() which stats twice. Measurably faster on
-            # large dirs (e.g. 2k files: ~40% fewer stats).
             with os.scandir(resolved) as it:
                 for entry in it:
                     try:

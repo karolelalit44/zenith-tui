@@ -10,11 +10,6 @@ interface WarningBlockProps {
   context?: EventRenderContext;
 }
 
-/**
- * Internal agent-loop diagnostics are operational signals, not user-actionable
- * problems. They render as dim, collapsible status lines instead of alarming
- * warning cards. Real warnings (rate limits, auth, quotas) stay prominent.
- */
 const LOOP_DIAGNOSTIC_CODES = new Set([
   'STALL',
   'REJECTED',
@@ -36,7 +31,6 @@ export function isLoopDiagnostic(code?: string): boolean {
   return Boolean(code && LOOP_DIAGNOSTIC_CODES.has(code.toUpperCase()));
 }
 
-/** Compact a loop diagnostic message so the status line reads tersely. */
 export function compactDiagnosticMessage(message: string): string {
   return message
     .replace(/^Tool\s+'([^']+)'\s+rejected:\s*/i, '$1 rejected: ')

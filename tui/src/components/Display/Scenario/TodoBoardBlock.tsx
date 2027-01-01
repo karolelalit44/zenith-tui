@@ -8,11 +8,6 @@ import type { TodoStatus } from '../../../types/scenario';
 import type { ConsolidatedTodoBoard } from '../../../utils/todoBoard';
 import { TODO_SN_WIDTH, TODO_STATUS_WIDTH, TodoStatusGlyph } from './todoStatus';
 
-/**
- * Strict three-column table: serial (1,2,3) | title (middle, bigger) |
- * status symbol only. No IDs, no status words, no extra per-row metadata.
- */
-
 interface TodoBoardBlockProps {
   event: ConsolidatedTodoBoard;
   context?: { isRunning: boolean };

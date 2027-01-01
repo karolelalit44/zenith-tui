@@ -1,20 +1,17 @@
-"""Platform-shell subprocess runner for all agent-driven commands.
+"""Platform-shell subprocess runner.
 
-On Windows every command MUST execute through PowerShell (pwsh or
-powershell) via ``create_subprocess_exec`` so the full command string
-reaches PowerShell as one argument. Routing through
-``create_subprocess_shell`` makes cmd.exe parse the string first, which
-misinterprets PowerShell syntax (``|``, ``$_``, ``Where-Object`` ...)
-and fails with "'X' is not recognized as an internal or external
-command".
+Windows commands must execute through PowerShell via ``create_subprocess_exec`` so
+``cmd.exe`` does not pre-parse pipes or PowerShell variables (``$_``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import platform
 import shutil
+import signal
 import time as _time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -22,6 +19,21 @@ from dataclasses import dataclass
 logger = logging.getLogger(__name__)
 
 _IS_WINDOWS = platform.system() == "Windows"
+
+
+def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is not None:
+        return
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        return
+    process.kill()
 
 
 def resolve_shell() -> str | None:
@@ -38,7 +50,6 @@ async def run_shell_command(
     stdout=asyncio.subprocess.PIPE,
     stderr=asyncio.subprocess.PIPE,
 ) -> asyncio.subprocess.Process:
-    """Spawn ``command`` under the correct platform shell."""
     if _IS_WINDOWS:
         shell = resolve_shell()
         if not shell:
@@ -63,26 +74,12 @@ async def run_shell_command(
         stdout=stdout,
         stderr=stderr,
         cwd=cwd,
+        start_new_session=True,
     )
-
-
-# ---------------------------------------------------------------------------
-# Phase 1 additive — live output streaming + wait-for-completion (module 05).
-# Mirrors opencode bash.ts (streams decoded chunks into part.state.metadata.output
-# as they arrive) and codex ExecCommandOutputDelta (ExecExpiration: run until
-# done / timeout / cancelled). Purely additive: the buffering background+poll
-# model in bash.py stays until Phase 2 wires consumers onto this generator.
-# ---------------------------------------------------------------------------
 
 
 @dataclass
 class ShellStreamEvent:
-    """One live command-output event.
-
-    ``kind`` is ``"stdout"`` or ``"stderr"`` for an emitted chunk, or ``"exit"``
-    as the terminal event carrying the process exit code.
-    """
-
     kind: str
     data: str
     exit_code: int | None = None
@@ -94,15 +91,6 @@ async def run_shell_command_streamed(
     cwd: str | None = None,
     timeout: float | None = None,
 ) -> AsyncIterator[ShellStreamEvent]:
-    """Run ``command`` and yield output chunks live as they arrive.
-
-    Streams stdout/stderr decoded chunks in arrival order (opencode live output),
-    then a final ``exit`` event with the process exit code. Stops on: the command
-    completing, ``timeout`` seconds elapsing (the process is killed and
-    ``asyncio.TimeoutError`` raised), or the consumer cancelling the generator
-    (the process is killed and the cancellation propagated). No background job or
-    separate poll is involved — the caller awaits the stream to completion.
-    """
     process = await run_shell_command(command, cwd=cwd)
     out_q: asyncio.Queue[tuple[str, str, str | None]] = asyncio.Queue()
 
@@ -131,24 +119,27 @@ async def run_shell_command_streamed(
             if deadline is not None:
                 remaining = deadline - _time.monotonic()
                 if remaining <= 0:
-                    process.kill()
+                    _kill_process_tree(process)
                     raise TimeoutError(f"command timed out after {timeout}s")
                 pending = asyncio.ensure_future(out_q.get())
                 done, _ = await asyncio.wait({pending}, timeout=remaining)
                 if pending not in done:
                     pending.cancel()
-                    process.kill()
+                    _kill_process_tree(process)
                     raise TimeoutError(f"command timed out after {timeout}s")
                 ev = pending.result()
             else:
                 ev = await out_q.get()
             if ev[0] == "data":
-                yield ShellStreamEvent(ev[1], ev[2])
+                if ev[2] is not None:
+                    yield ShellStreamEvent(ev[1], ev[2])
             else:
                 eofs.add(ev[1])
             if len(eofs) == len(reader_tasks):
                 break
     finally:
+        if process.returncode is None:
+            _kill_process_tree(process)
         for t in reader_tasks:
             t.cancel()
         await asyncio.gather(*reader_tasks, return_exceptions=True)

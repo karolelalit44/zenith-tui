@@ -32,13 +32,6 @@ def _is_windows() -> bool:
     return platform.system() == "Windows"
 
 
-# ---- Whole-tree enumeration guard (WP1c) -----------------------------------
-#
-# Unbounded recursive listings (`Get-ChildItem -Recurse`, `tree`, `ls -R`,
-# `find .` at the root) can walk millions of files and flood the context with
-# megabytes of output. They are refused BEFORE execution with scoped,
-# bounded alternatives. Explicitly bounded commands (piped to -First/head or
-# capped by -maxdepth) pass through.
 
 _PS_LISTING = re.compile(r"(?:^|[;|&]|\b)(?:Get-ChildItem|gci|dir|ls)\b", re.IGNORECASE)
 _PS_RECURSE = re.compile(r"-(?:Recurs|r)e?(?![a-z])", re.IGNORECASE)
@@ -63,14 +56,12 @@ _RECURSE_REFUSAL = (
 
 
 def _assess_enumeration(command: str, workspace_root: str) -> str | None:
-    """Return a refusal message when the command would enumerate whole trees."""
     stripped = command.strip()
     if not stripped:
         return None
 
     limited = bool(_PS_LIMIT.search(stripped)) or bool(_UNIX_HEAD_PIPE.search(stripped))
 
-    # `tree` walks the entire subtree and cannot be pruned.
     if _TREE_CMD.search(stripped) and not _UNIX_HEAD_PIPE.search(stripped):
         return (
             "Refused: 'tree' enumerates the ENTIRE workspace subtree. "
@@ -91,6 +82,7 @@ def _assess_enumeration(command: str, workspace_root: str) -> str | None:
             "Refused: unscoped 'find .' walks the ENTIRE workspace. Add -maxdepth, "
             "scope to a subdirectory, or pipe through 'head'."
         )
+    return None
 
 _DIRECT_FILE_READ_POSIX = re.compile(
     r"^\s*cat\s+['\"]?([^\s|><;]+)['\"]?\s*$",
@@ -115,38 +107,25 @@ def _assess_direct_file_read(command: str) -> str | None:
     return None
 
 
-# ---- Dedicated-tool bypass guard (WP: tool calling over bash) ---------------
-#
-# Every file-system operation has a dedicated tool. Shell equivalents bypass
-# ignore rules, structured metadata, caching, and safety checks. They are
-# refused with an actionable redirect to the canonical tool.
 
-# list_dir / glob bypass via shell directory listing
 _LIST_DIR_BYPASS = re.compile(
     r"^\s*(?:ls|dir|ll|gci|Get-ChildItem|Get-Item)\b",
     re.IGNORECASE,
 )
-# file viewing bypass (head/tail/bat/less/more beyond cat/type)
 _FILE_VIEW_BYPASS = re.compile(
     r"^\s*(?:head|tail|less|more|bat|Get-Content|gc)\b",
     re.IGNORECASE,
 )
-# Numeric-only flag tail e.g. `head -200` / `-n 10` truncates a piped or inline
-# stream — that is not viewing a file. Only a non-flag, non-numeric operand
-# (a real path) merits a file_read redirect.
 _FILE_VIEW_OPERAND = re.compile(r"[^\s|;<>]+")
 _FILE_VIEW_NUMERIC = re.compile(r"^\d+(?:\.\d+)?$")
-# code search bypass via shell grep
 _GREP_BYPASS = re.compile(
     r"^\s*(?:grep|egrep|fgrep|rg|ag|ack|Select-String|findstr)\b",
     re.IGNORECASE,
 )
-# glob/find bypass via shell file discovery
 _GLOB_BYPASS = re.compile(
     r"^\s*find\b.*-name\b",
     re.IGNORECASE,
 )
-# file creation via shell redirection / New-Item / touch / echo >
 _SHELL_WRITE_BYPASS = re.compile(
     r"^\s*(?:New-Item|touch|Set-Content|Add-Content|Out-File)\b",
     re.IGNORECASE,
@@ -159,8 +138,6 @@ _SED_AWK_INPLACE_BYPASS = re.compile(
     r"^\s*(?:sed|awk)\b[^|;]*\s-i\b",
     re.IGNORECASE,
 )
-# Path relocation: a dedicated tool refuses to clobber an occupied destination,
-# which `mv`/`cp` do not, and it journals the change so it can be reverted.
 _MOVE_BYPASS = re.compile(
     r"^\s*(?:mv|move|Move-Item|ren|rename)\b",
     re.IGNORECASE,
@@ -169,21 +146,14 @@ _COPY_BYPASS = re.compile(
     r"^\s*(?:cp|copy|Copy-Item)\b",
     re.IGNORECASE,
 )
-# Destructive removal: the dedicated tool blocks deleting the workspace root and
-# refuses to recurse through a symlink out of the workspace, and it records the
-# removed bytes so the deletion is reversible.
 _DELETE_BYPASS = re.compile(
     r"^\s*(?:rm|rmdir|del|erase|Remove-Item|ri|rd)\b",
     re.IGNORECASE,
 )
-# Metadata lookups: file_stat answers size, line count, type and content hash in
-# one call, and the hash is what the mutators use to detect drift.
 _STAT_BYPASS = re.compile(
     r"^\s*(?:stat|wc|md5sum|sha256sum|Get-FileHash|file)\b",
     re.IGNORECASE,
 )
-# `>>` appends. file_write(mode='append') is the same operation, but it creates
-# parent directories, preserves the destination's encoding, and is journaled.
 _APPEND_REDIRECT_BYPASS = re.compile(
     r"^\s*(?:echo|Write-Output|printf)\b[^|;]*>>\s*\S+",
     re.IGNORECASE,
@@ -191,14 +161,6 @@ _APPEND_REDIRECT_BYPASS = re.compile(
 
 
 def _extract_shell_patch(command: str) -> str | None:
-    """Recover a patch body from a shell heredoc, or ``None`` if this is not one.
-
-    Deliberately conservative. Only a command whose *entire* content is a single
-    ``apply_patch <<'EOF' ... EOF`` heredoc is intercepted; anything with a pipe,
-    a second command, or a variable is left to the shell, because guessing at a
-    partially-understood command would be worse than running it. Codex applies
-    the same rule with a tree-sitter query, and for the same reason.
-    """
     stripped = command.strip()
     if "*** Begin Patch" not in stripped:
         return None
@@ -221,7 +183,6 @@ def _assess_dedicated_tool_bypass(command: str) -> str | None:
     stripped = command.strip()
     if not stripped:
         return None
-    # Check every pipeline/chain segment so `echo hi; ls` or `a | grep x` cannot bypass.
     segments = [s.strip() for s in re.split(r"[|;&]+", stripped) if s.strip()]
     for seg in segments:
         if _LIST_DIR_BYPASS.match(seg):
@@ -231,11 +192,6 @@ def _assess_dedicated_tool_bypass(command: str) -> str | None:
                 "Example: list_dir(path='server') or glob(pattern='**/*.py', path='server')."
             )
         if _FILE_VIEW_BYPASS.match(seg):
-            # `head file.txt` / `tail log.txt` (path operand) bypasses
-            # file_read. `head -200` / `tail -n 5` (numeric flags only)
-            # truncates a stream and is legitimate. For `Get-Content
-            # file.txt -Tail 5`, the first non-flag token is the path.
-            # Refuse if ANY non-flag operand is non-numeric (a real path).
             operands = [t for t in _FILE_VIEW_OPERAND.findall(seg)[1:] if not t.startswith("-")]
             if not any(not _FILE_VIEW_NUMERIC.match(o) for o in operands):
                 continue
@@ -260,9 +216,6 @@ def _assess_dedicated_tool_bypass(command: str) -> str | None:
                 "Use dedicated 'file_write' (new file) or 'file_edit' (existing file)."
             )
         if _APPEND_REDIRECT_BYPASS.match(seg):
-            # Checked before the plain ">" rule: ">>" also matches that pattern,
-            # so appending would be reported as a file creation and sent to
-            # file_write(mode='create'), which fails on an existing file.
             return (
                 "Refused: Do not use shell '>>' redirection to append to a file. "
                 "Use dedicated 'file_write' with mode='append'. "
@@ -381,12 +334,6 @@ class BashTool(BaseTool):
         read_refusal = _assess_direct_file_read(command)
         if read_refusal:
             return ToolResult(success=False, error=read_refusal)
-        # Two-transport patch interception. A model that writes the patch through
-        # a shell heredoc is expressing exactly the same intent as one that calls
-        # apply_patch directly, so it gets the same verified, journaled, audited
-        # path rather than raw shell semantics. Codex does this too; the point is
-        # that the transport a model happens to choose must not decide which
-        # guarantees apply.
         patch_text = _extract_shell_patch(command)
         if patch_text is not None:
             from .apply_patch import ApplyPatchTool

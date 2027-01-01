@@ -18,11 +18,10 @@ export const JOB_OUTPUT_TOOL = 'job_output';
 export const JOB_KILL_TOOL = 'job_kill';
 export const CREWMATE_TOOL = 'agent';
 export const CREWMATE_TOOL_ALIAS = 'agent_tool';
-/** WP5: model-invocable explore delegation (Apogee crewmate). */
+
 export const EXPLORE_TOOL = 'explore';
 export const TODO_TOOL = 'todo';
 
-/** Legacy backend aliases for the canonical file tools. */
 export const READ_FILE_ALIAS = 'read_file';
 export const WRITE_FILE_ALIAS = 'write_file';
 export const CREATE_FILE_ALIAS = 'create_file';
@@ -30,10 +29,6 @@ export const EDIT_FILE_ALIAS = 'edit_file';
 export const DELETE_FILE_ALIAS = 'delete_file';
 export const GREP_SEARCH_ALIAS = 'grep_search';
 
-/**
- * Execution-timeline tool categories. Every timeline row branches on one of
- * these sets instead of re-declaring ad-hoc tool-name arrays.
- */
 export const SHELL_TOOL_SET: ReadonlySet<string> = new Set([BASH_TOOL, EXECUTE_TOOL, RUN_COMMAND_TOOL, TERMINAL_TOOL]);
 
 export const FILE_READ_TOOL_SET: ReadonlySet<string> = new Set([FILE_READ_TOOL, READ_FILE_ALIAS]);
@@ -55,20 +50,16 @@ export const FILE_MUTATION_TOOL_SET: ReadonlySet<string> = new Set([
 
 export const FILE_DELETE_TOOL_SET: ReadonlySet<string> = new Set([FILE_DELETE_TOOL, DELETE_FILE_ALIAS]);
 
-/** Read-only tools eligible for consecutive-repeat folding (×N badge). */
 export const REPEATABLE_READ_ONLY_TOOL_SET: ReadonlySet<string> = new Set([
   ...FILE_READ_TOOL_SET,
   ...SEARCH_TOOL_SET,
   ...LIST_DIR_TOOL_SET,
 ]);
 
-/** Error text stamped onto a tool_call whose tool_result never arrived. */
 export const INTERRUPTED_TOOL_ERROR = 'execution interrupted before completion';
 
-/** ToolStep metadata key carrying the folded-consecutive-run count. */
 export const TOOL_META_REPEAT_COUNT = 'repeatCount';
 
-/** ToolStep metadata flag marking an execution that never completed. */
 export const TOOL_META_INTERRUPTED = 'interrupted';
 
 export const TOOL_VERB_LABELS: Record<string, string> = {
@@ -261,12 +252,6 @@ function formatTodoStatus(source: StatusSource): string {
   return ` Track task${taskId ? ` #${taskId}` : ''}`;
 }
 
-/**
- * A tool result the caller can recover from: the path named simply did not
- * exist. The server sets `recoverable_miss` on glob/grep results when it also
- * supplies existing workspace entries as a hint, so this is a "wrong argument"
- * signal, not a broken tool.
- */
 export function isRecoverableMiss(metadata: Record<string, unknown> | undefined): boolean {
   return metadata?.recoverable_miss === true;
 }

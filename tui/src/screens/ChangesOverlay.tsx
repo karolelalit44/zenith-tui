@@ -31,15 +31,6 @@ interface ChangesOverlayProps {
   onClose: () => void;
 }
 
-/**
- * Lists the file mutations this session made and offers to undo them.
- *
- * There was previously no way to see or reverse an agent's file changes other
- * than a shell `git checkout`, which is both slower and wrong for files that
- * were never committed. The server keeps an in-memory journal of every
- * mutation with its pre-image, so undoing a change here is exact rather than
- * inferred.
- */
 export const ChangesOverlay: React.FC<ChangesOverlayProps> = ({ onClose }) => {
   const { theme } = useTheme();
   const [rows, setRows] = useState<ChangeRow[] | null>(null);
@@ -107,8 +98,6 @@ export const ChangesOverlay: React.FC<ChangesOverlayProps> = ({ onClose }) => {
       {
         label: 'Revert this and everything after it',
         onTrigger: (option: SearchListOption<ChangeRow>) => {
-          // Entries are returned newest-first, so reverting "everything after"
-          // a given entry means reverting from the sequence *below* it.
           const idx = options.findIndex((o) => o.value.seq === option.value.seq);
           const older = idx >= 0 && idx + 1 < options.length ? options[idx + 1].value.seq : 0;
           void revertTo(older);

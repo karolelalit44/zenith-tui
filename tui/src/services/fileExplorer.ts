@@ -17,11 +17,10 @@ export { resolveWorkspaceRoot };
 
 export const workspaceRoot: string = resolveWorkspaceRoot();
 
-/** Maximum depth for recursive searches. */
 export const SEARCH_MAX_DEPTH = 6;
-/** Maximum number of results returned by a search. */
+
 export const SEARCH_MAX_RESULTS = 200;
-/** Maximum entries listed in a single directory before we note truncation. */
+
 export const LIST_MAX_ENTRIES = 1000;
 
 const DEFAULT_IGNORED: string[] = [
@@ -158,7 +157,6 @@ function labelForPath(relPath: string, isDir: boolean): string {
   return FILE_TYPE_LABELS[path.extname(relPath).toLowerCase()] ?? 'File';
 }
 
-/** Minimal gitignore-style matcher. Supports comments, negations, dir-pins and * wildcards. */
 class IgnoreMatcher {
   private patterns: { positive: boolean; re: RegExp }[] = [];
 
@@ -179,18 +177,14 @@ class IgnoreMatcher {
         .replace(/\*\*/g, '\u0000')
         .replace(/\*/g, '[^/]*')
         .replace(/\u0000/g, '.*');
-      // Match both the path segment and anything containing it as a directory.
       const re = new RegExp(`(^|/)${escapedBase}(/|$)`);
       this.patterns.push({ positive, re });
     }
   }
 
-  /** Returns true when the path should be ignored. */
   isIgnored(relPath: string): boolean {
     let ignored = false;
     for (const { positive, re } of this.patterns) {
-      // A matching positive (ignore) pattern marks the path ignored; a
-      // matching negative ("!") pattern un-ignores it.
       if (re.test(relPath)) ignored = positive;
     }
     return ignored;
@@ -212,9 +206,7 @@ function getMatcher(): IgnoreMatcher {
         extra.push(trimmed);
       }
     }
-  } catch {
-    /* ignore */
-  }
+  } catch {}
   cachedMatcher = new IgnoreMatcher([...DEFAULT_IGNORED, ...extra]);
   return cachedMatcher;
 }
@@ -223,7 +215,6 @@ function isBinary(relativePath: string): boolean {
   return BINARY_EXTENSIONS.has(path.extname(relativePath).toLowerCase());
 }
 
-/** Build a FileNode from a directory entry. */
 function nodeFromEntry(fullPath: string, relativePath: string, isDir: boolean): FileNode {
   let sizeFormatted: string | undefined;
   let sizeBytes: number | undefined;
@@ -235,9 +226,7 @@ function nodeFromEntry(fullPath: string, relativePath: string, isDir: boolean): 
       sizeBytes = stat.size;
       sizeFormatted = formatBytes(stat.size);
     }
-  } catch {
-    /* leave blank */
-  }
+  } catch {}
   const parts = relativePath.split('/');
   const name = parts[parts.length - 1] || relativePath;
   const parentPath = parts.slice(0, -1).join('/');
@@ -253,7 +242,6 @@ function nodeFromEntry(fullPath: string, relativePath: string, isDir: boolean): 
   };
 }
 
-/** List the immediate children of a directory (real filesystem). */
 export function getDirectoryContents(parentPath: string): FileNode[] {
   const base = path.resolve(workspaceRoot, parentPath || '.');
   try {
@@ -328,7 +316,6 @@ function walkForSearch(dirPath: string, relPrefix: string, q: string, depth: num
   }
 }
 
-/** Bounded recursive search of the workspace, honoring ignore rules. */
 export function searchFiles(query: string): FileNode[] {
   const trimmed = query.trim();
   if (!trimmed) {
@@ -342,7 +329,6 @@ export function searchFiles(query: string): FileNode[] {
   const q = trimmed.toLowerCase();
   const results: FileNode[] = [];
   walkForSearch(workspaceRoot, '', q, 0, results);
-  // Prioritize shallow, file matches.
   results.sort((a, b) => {
     const aDepth = a.relativePath.split('/').length;
     const bDepth = b.relativePath.split('/').length;
@@ -353,10 +339,6 @@ export function searchFiles(query: string): FileNode[] {
   return results.slice(0, SEARCH_MAX_RESULTS);
 }
 
-/**
- * Compatibility list of selectable workspace files (non-dirs) for the ContextModal
- * sample view and other consumers that relied on the legacy static list.
- */
 export function collectWorkspaceFiles(): FileNode[] {
   const results: FileNode[] = [];
   const collect = (dirPath: string, relPrefix: string, depth: number): void => {
@@ -382,17 +364,6 @@ export function collectWorkspaceFiles(): FileNode[] {
   };
   try {
     collect(workspaceRoot, '', 0);
-  } catch {
-    /* ignore */
-  }
+  } catch {}
   return results;
 }
-
-/** Legacy constant — computed lazily from the real filesystem when first accessed. */
-export const WORKSPACE_FILES: FileNode[] = (() => {
-  try {
-    return collectWorkspaceFiles();
-  } catch {
-    return [];
-  }
-})();

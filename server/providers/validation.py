@@ -7,8 +7,10 @@ from typing import Any
 
 import httpx
 
-from server.api import validation_state
 from server.api.schemas import (
+    CONFIGURED,
+    UNCONFIGURED,
+    VALIDATED,
     ProviderModelInfo,
     ValidationError,
     ValidationResult,
@@ -34,6 +36,15 @@ from server.storage.provider_config import (
 )
 
 logger = logging.getLogger(__name__)
+_validated_providers: set[str] = set()
+
+
+def get_validation_status(provider_id: str, is_configured: bool) -> str:
+    if not is_configured:
+        return UNCONFIGURED
+    return VALIDATED if provider_id in _validated_providers else CONFIGURED
+
+
 STEP_LABELS: dict[str, str] = {
     "config": "Configuration",
     "base_url": "Base URL",
@@ -107,14 +118,16 @@ def _map_models(raw: Any) -> list[ProviderModelInfo]:
                 context_window=int(
                     item.get("context_window")
                     or item.get("context_length")
+                    or (
+                        item.get("meta", {}).get("n_ctx")
+                        if isinstance(item.get("meta"), dict)
+                        else None
+                    )
                     or DEFAULT_CONTEXT_WINDOW
                 ),
                 description=str(item.get("description") or ""),
                 is_default=bool(item.get("is_default", False)),
                 status=str(item.get("status") or "active"),
-                tags=[str(t) for t in item.get("tags", [])]
-                if isinstance(item.get("tags"), list)
-                else [],
             )
         )
     return out
@@ -178,118 +191,64 @@ async def validate_provider(
     workspace_root: str = ".",
 ) -> AsyncIterator[dict]:
     home = home or StorageHome(resolve_home())
-    steps: dict[str, ValidationStep] = {
-        key: ValidationStep(key=key, label=label) for key, label in STEP_LABELS.items()
-    }
+    steps = {key: ValidationStep(key=key, label=label) for key, label in STEP_LABELS.items()}
+    models: list[ProviderModelInfo] = []
 
-    def _mask_key(value: str) -> str:
-        if not value:
-            return ""
-        if len(value) <= 4:
-            return "*" * len(value)
-        return f"{value[:4]}...{value[-2:]}" if len(value) > 8 else value[:4] + "***"
-
-    logger.info(
-        "validate request: provider=%s api_key=%s base_url=%s model=%s",
-        provider_id,
-        _mask_key(api_key),
-        base_url or "(default)",
-        model or "(default)",
-    )
-
-    def _update(key: str, status: ValidationStepStatus, message: str = "") -> None:
+    def _emit(key: str, status: ValidationStepStatus, message: str = "") -> dict:
         steps[key] = ValidationStep(key=key, label=STEP_LABELS[key], status=status, message=message)
+        return _step_event(key, status, message)
 
-    def _all_steps() -> list[ValidationStep]:
-        return [steps[k] for k in STEP_LABELS]
+    def _fail(key: str, code: str, message: str) -> tuple[dict, dict]:
+        return (
+            _emit(key, ValidationStepStatus.FAILED, message),
+            _result_event(
+                False,
+                provider_id,
+                [steps[k] for k in STEP_LABELS],
+                models,
+                ValidationError(code=code, message=message),
+            ),
+        )
 
     try:
         entry, cfg = _resolve_config(provider_id, api_key, base_url, model, home)
     except Exception as e:
         logger.warning("validate '%s': config resolution failed: %s", provider_id, e)
-        _update("config", ValidationStepStatus.FAILED, str(e))
-        yield _step_event("config", ValidationStepStatus.FAILED, str(e))
-        yield _result_event(
-            False, provider_id, _all_steps(), [], ValidationError(code="CONFIG", message=str(e))
-        )
+        for ev in _fail("config", "CONFIG", str(e)):
+            yield ev
         return
     if not entry:
-        msg = f"Unknown provider '{provider_id}'."
-        _update("config", ValidationStepStatus.FAILED, msg)
-        yield _step_event("config", ValidationStepStatus.FAILED, msg)
-        yield _result_event(
-            False,
-            provider_id,
-            _all_steps(),
-            [],
-            ValidationError(code="UNKNOWN_PROVIDER", message=msg),
-        )
+        for ev in _fail("config", "UNKNOWN_PROVIDER", f"Unknown provider '{provider_id}'."):
+            yield ev
         return
-    logger.info(
-        "validate resolved: provider=%s name=%s adapter=%s base_url=%s model=%s key_present=%s key_prefix=%s",
-        provider_id,
-        entry.get("name", provider_id),
-        entry.get("adapter"),
-        cfg["base_url"],
-        cfg["model"],
-        bool(cfg["api_key"]),
-        cfg.get("api_key_prefix"),
-    )
-    _update("config", ValidationStepStatus.SUCCESS, f"Using {entry.get('name', provider_id)}")
-    yield _step_event(
-        "config", ValidationStepStatus.SUCCESS, f"Using {entry.get('name', provider_id)}"
-    )
-    _update("base_url", ValidationStepStatus.RUNNING)
-    yield _step_event("base_url", ValidationStepStatus.RUNNING)
+    yield _emit("config", ValidationStepStatus.SUCCESS, f"Using {entry.get('name', provider_id)}")
+
+    yield _emit("base_url", ValidationStepStatus.RUNNING)
     base_url = cfg["base_url"]
     if not base_url:
-        msg = "Base URL is required."
-        _update("base_url", ValidationStepStatus.FAILED, msg)
-        yield _step_event("base_url", ValidationStepStatus.FAILED, msg)
-        yield _result_event(
-            False,
-            provider_id,
-            _all_steps(),
-            [],
-            ValidationError(code="MISSING_BASE_URL", message=msg),
-        )
+        for ev in _fail("base_url", "MISSING_BASE_URL", "Base URL is required."):
+            yield ev
         return
     if not is_http_url(base_url):
-        msg = f"Base URL '{base_url}' must start with http:// or https://"
-        _update("base_url", ValidationStepStatus.FAILED, msg)
-        yield _step_event("base_url", ValidationStepStatus.FAILED, msg)
-        yield _result_event(
-            False,
-            provider_id,
-            _all_steps(),
-            [],
-            ValidationError(code="INVALID_BASE_URL", message=msg),
-        )
+        for ev in _fail(
+            "base_url", "INVALID_BASE_URL", f"Base URL '{base_url}' must start with http:// or https://"
+        ):
+            yield ev
         return
-    _update("base_url", ValidationStepStatus.SUCCESS, base_url)
-    yield _step_event("base_url", ValidationStepStatus.SUCCESS, base_url)
-    _update("api_key", ValidationStepStatus.RUNNING)
-    yield _step_event("api_key", ValidationStepStatus.RUNNING)
+    yield _emit("base_url", ValidationStepStatus.SUCCESS, base_url)
+
+    yield _emit("api_key", ValidationStepStatus.RUNNING)
     api_key = cfg["api_key"]
-    if cfg["requires_api_key"] and (not api_key.strip()):
-        msg = "API key is required."
-        _update("api_key", ValidationStepStatus.FAILED, msg)
-        yield _step_event("api_key", ValidationStepStatus.FAILED, msg)
-        yield _result_event(
-            False,
-            provider_id,
-            _all_steps(),
-            [],
-            ValidationError(code="MISSING_API_KEY", message=msg),
-        )
+    if cfg["requires_api_key"] and not api_key.strip():
+        for ev in _fail("api_key", "MISSING_API_KEY", "API key is required."):
+            yield ev
         return
     prefix = cfg.get("api_key_prefix")
     key_note = "Optional (no key required)" if not cfg["requires_api_key"] else "Provided"
-    if prefix and api_key.strip() and (not api_key.strip().startswith(prefix)):
+    if prefix and api_key.strip() and not api_key.strip().startswith(prefix):
         key_note = f"Key does not start with '{prefix}…' — the auth step will verify it"
-    _update("api_key", ValidationStepStatus.SUCCESS, key_note)
-    yield _step_event("api_key", ValidationStepStatus.SUCCESS, key_note)
-    models: list[ProviderModelInfo] = []
+    yield _emit("api_key", ValidationStepStatus.SUCCESS, key_note)
+
     timeout = ZENITH_VALIDATION_TIMEOUT
     endpoint = _base_url_endpoint(base_url)
     headers = {"Authorization": f"Bearer {api_key}"} if api_key.strip() else {}
@@ -297,44 +256,24 @@ async def validate_provider(
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.get(endpoint, headers=headers)
     except httpx.TimeoutException:
-        msg = f"Connection timed out after {timeout}s."
-        _update("connection", ValidationStepStatus.FAILED, msg)
-        yield _step_event("connection", ValidationStepStatus.FAILED, msg)
-        yield _result_event(
-            False,
-            provider_id,
-            _all_steps(),
-            [],
-            ValidationError(code="CONNECTION_TIMEOUT", message=msg),
-        )
+        for ev in _fail("connection", "CONNECTION_TIMEOUT", f"Connection timed out after {timeout}s."):
+            yield ev
         return
     except httpx.HTTPError as exc:
-        msg = f"Could not reach {endpoint}: {_extract_clean_message(exc)}"
-        _update("connection", ValidationStepStatus.FAILED, msg)
-        yield _step_event("connection", ValidationStepStatus.FAILED, msg)
-        yield _result_event(
-            False,
-            provider_id,
-            _all_steps(),
-            [],
-            ValidationError(code="CONNECTION_FAILED", message=msg),
-        )
+        for ev in _fail(
+            "connection", "CONNECTION_FAILED", f"Could not reach {endpoint}: {_extract_clean_message(exc)}"
+        ):
+            yield ev
         return
-    _update("connection", ValidationStepStatus.SUCCESS, endpoint)
-    yield _step_event("connection", ValidationStepStatus.SUCCESS, endpoint)
+    yield _emit("connection", ValidationStepStatus.SUCCESS, endpoint)
+
     if resp.status_code in (401, 403):
-        msg = "Authentication failed — the API key was rejected."
-        _update("auth", ValidationStepStatus.FAILED, msg)
-        yield _step_event("auth", ValidationStepStatus.FAILED, msg)
-        yield _result_event(
-            False, provider_id, _all_steps(), [], ValidationError(code="AUTH_FAILED", message=msg)
-        )
+        for ev in _fail("auth", "AUTH_FAILED", "Authentication failed — the API key was rejected."):
+            yield ev
         return
-    auth_msg = f"Authenticated (HTTP {resp.status_code})"
-    _update("auth", ValidationStepStatus.SUCCESS, auth_msg)
-    yield _step_event("auth", ValidationStepStatus.SUCCESS, auth_msg)
-    _update("models", ValidationStepStatus.RUNNING)
-    yield _step_event("models", ValidationStepStatus.RUNNING)
+    yield _emit("auth", ValidationStepStatus.SUCCESS, f"Authenticated (HTTP {resp.status_code})")
+
+    yield _emit("models", ValidationStepStatus.RUNNING)
     if resp.status_code == 200:
         try:
             models = _map_models(resp.json())
@@ -343,13 +282,13 @@ async def validate_provider(
             models = []
         for m in models:
             yield {"type": "model", "model": m.model_dump()}
-    msg = (
-        f"Discovered {len(models)} model(s)" if models else "No models returned — use manual entry"
+    yield _emit(
+        "models",
+        ValidationStepStatus.SUCCESS,
+        f"Discovered {len(models)} model(s)" if models else "No models returned — use manual entry",
     )
-    _update("models", ValidationStepStatus.SUCCESS, msg)
-    yield _step_event("models", ValidationStepStatus.SUCCESS, msg)
-    _update("smoke_test", ValidationStepStatus.RUNNING)
-    yield _step_event("smoke_test", ValidationStepStatus.RUNNING)
+
+    yield _emit("smoke_test", ValidationStepStatus.RUNNING)
     smoke_model = cfg["model"]
     smoke_error = ""
     is_auth_error = False
@@ -358,13 +297,12 @@ async def validate_provider(
             import litellm
 
             litellm.drop_params = True
-            smoke_max_tokens = min(16, cfg.get("max_tokens") or 16)
             temp_provider = LLMProvider(
                 name=provider_id,
                 api_key=api_key,
                 base_url=base_url,
                 model=smoke_model,
-                max_tokens=smoke_max_tokens,
+                max_tokens=min(16, cfg.get("max_tokens") or 16),
                 temperature=0.0,
                 enable_thinking=False,
             )
@@ -376,46 +314,27 @@ async def validate_provider(
         except TimeoutError:
             smoke_error = f"Smoke test timed out after {timeout}s"
         except Exception as exc:
-            if _is_auth_rejection(exc):
-                is_auth_error = True
+            is_auth_error = _is_auth_rejection(exc)
             smoke_error = _extract_clean_message(exc)
     else:
         smoke_error = "No model selected for smoke test"
     if smoke_error:
-        if is_auth_error:
-            _update("auth", ValidationStepStatus.FAILED, smoke_error)
-            yield _step_event("auth", ValidationStepStatus.FAILED, smoke_error)
-            yield _result_event(
-                False,
-                provider_id,
-                _all_steps(),
-                models,
-                ValidationError(code="AUTH_FAILED", message=smoke_error),
-            )
-        else:
-            _update("smoke_test", ValidationStepStatus.FAILED, smoke_error)
-            yield _step_event("smoke_test", ValidationStepStatus.FAILED, smoke_error)
-            yield _result_event(
-                False,
-                provider_id,
-                _all_steps(),
-                models,
-                ValidationError(code="SMOKE_TEST_FAILED", message=smoke_error),
-            )
+        step_key = "auth" if is_auth_error else "smoke_test"
+        err_code = "AUTH_FAILED" if is_auth_error else "SMOKE_TEST_FAILED"
+        for ev in _fail(step_key, err_code, smoke_error):
+            yield ev
         return
-    _update("smoke_test", ValidationStepStatus.SUCCESS, "Completed 'Say OK' round-trip")
-    yield _step_event("smoke_test", ValidationStepStatus.SUCCESS, "Completed 'Say OK' round-trip")
-    _update("save", ValidationStepStatus.RUNNING)
-    yield _step_event("save", ValidationStepStatus.RUNNING)
+    yield _emit("smoke_test", ValidationStepStatus.SUCCESS, "Completed 'Say OK' round-trip")
+
+    yield _emit("save", ValidationStepStatus.RUNNING)
     try:
         stored = read_stored_providers(home).get(provider_id) or {}
-        model_to_save = stored.get("model") or smoke_model
         save_provider_config(
             home,
             provider=provider_id,
             api_key=api_key,
-            model=model_to_save,
-            base_url=base_url or None,
+            model=stored.get("model") or smoke_model,
+            base_url=base_url or "",
             max_tokens=cfg["max_tokens"],
             temperature=cfg["temperature"],
             set_active=False,
@@ -424,21 +343,12 @@ async def validate_provider(
             upsert_provider_models(home, provider_id, models=[m.model_dump() for m in models])
     except Exception as e:
         logger.warning("validate '%s': save failed: %s", provider_id, e)
-        msg = f"Failed to save configuration: {e}"
-        _update("save", ValidationStepStatus.FAILED, msg)
-        yield _step_event("save", ValidationStepStatus.FAILED, msg)
-        yield _result_event(
-            False,
-            provider_id,
-            _all_steps(),
-            models,
-            ValidationError(code="SAVE_FAILED", message=msg),
-        )
+        for ev in _fail("save", "SAVE_FAILED", f"Failed to save configuration: {e}"):
+            yield ev
         return
-    validation_state.mark_validated(provider_id)
-    _update("save", ValidationStepStatus.SUCCESS, "Configuration saved")
-    yield _step_event("save", ValidationStepStatus.SUCCESS, "Configuration saved")
-    yield _result_event(True, provider_id, _all_steps(), models, None)
+    _validated_providers.add(provider_id)
+    yield _emit("save", ValidationStepStatus.SUCCESS, "Configuration saved")
+    yield _result_event(True, provider_id, [steps[k] for k in STEP_LABELS], models, None)
 
 
 async def validate_provider_collect(

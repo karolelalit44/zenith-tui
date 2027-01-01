@@ -15,23 +15,12 @@ interface Row {
 
 const MAX_ROWS_PER_SECTION = 5;
 
-/**
- * End-of-run summary card rendered from the backend's authoritative
- * SessionRunState snapshot (`session_summarized`). Every row is evidence-derived:
- * outcome ← status/final, discovered ← findings, changed ← manifest.created,
- * affected ← manifest.modified, verification ← manifest.completed/stalled,
- * unresolved ← terminal outcome when the run did not complete, next ← remaining
- * todos. Sections with no data render nothing — prose is never fabricated.
- */
 export const FinalSummaryCard: React.FC<FinalSummaryCardProps> = React.memo(({ event }) => {
   const { theme } = useTheme();
   const rs = event.runState;
 
   const rows: Row[] = [];
   if (rs) {
-    // Declutter: a pure Q&A turn (no file changes, no findings, no problems)
-    // renders NOTHING here — the SuccessCard status row already says  done.
-    // The card earns its space only when there is substance to report.
     const hasChanges = (rs.manifest?.created?.length ?? 0) + (rs.manifest?.modified?.length ?? 0) > 0;
     const hasProblem = rs.final?.kind === 'error' || (rs.status ?? '') === 'failed' || (rs.status ?? '') === 'blocked';
     const hasFindings = (event.findings?.length ?? 0) + (rs.findings?.length ?? 0) > 0;
@@ -108,9 +97,6 @@ export const FinalSummaryCard: React.FC<FinalSummaryCardProps> = React.memo(({ e
 
   if (rows.length === 0 && !event.summary) return null;
 
-  // The header states the real objective from the run-state snapshot (P2.2);
-  // the long-form summary text is never rendered as the headline because it
-  // can be a multi-section fallback that misrepresents the request.
   const objective = (rs?.objective || '').trim();
 
   return (

@@ -10,7 +10,8 @@ import itertools
 
 import pytest
 
-from server.agents.loop import AgentLoop, _params_label
+from server.agents.simple_loop import SimpleLoop as AgentLoop
+from server.agents.simple_loop import _params_label
 from server.config.providers import ProviderConfig
 from server.config.settings import AppSettings
 from server.domain.errors import RateLimitError

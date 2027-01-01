@@ -29,13 +29,11 @@ async def test_record_distinguishes_occupancy_from_billed(usage_repo, session_id
         completion_tokens=500,
         context_occupancy=1200,
     )
-    rows = await usage_repo.get_per_step_stats(session_id) + _final_rows(usage_repo, session_id)
-    row = rows[0]
-    assert row["total_tokens"] == 1500  # provider-billed run usage
-    assert row["context_occupancy"] == 1200  # composed-context occupancy
+    row = _final_rows(usage_repo, session_id)[0]
+    assert row["total_tokens"] == 1500
+    assert row["context_occupancy"] == 1200
     assert row["prompt_tokens"] == 1000
     assert row["completion_tokens"] == 500
-    # percent is occupancy-vs-window (not billed spend).
     assert row["percent"] == pytest.approx(1200 / 16000 * 100, abs=0.001)
 
 
@@ -61,85 +59,9 @@ async def test_record_legacy_occupancy_defaults_zero_and_percent_falls_back(usag
         completion_tokens=300,
     )
     row = _final_rows(usage_repo, session_id)[0]
-    # Legacy rows: occupancy unknown (0); percent falls back to billed total.
     assert row["context_occupancy"] == 0
     assert row["total_tokens"] == 800
     assert row["percent"] == pytest.approx(800 / 16000 * 100, abs=0.001)
-
-
-@pytest.mark.asyncio
-async def test_get_per_step_rows_carry_occupancy_only_on_final_step(usage_repo, session_id):
-    # Mirrors prompt_executor: per-step split of billed total; only the final
-    # step of a turn carries the composed occupancy snapshot.
-    for step in (1, 2, 3):
-        await usage_repo.record(
-            session_id=session_id,
-            provider="acme",
-            model="model-x",
-            total_tokens=300,
-            context_window=16000,
-            prompt_tokens=200,
-            completion_tokens=100,
-            step_index=step,
-            context_occupancy=900 if step == 3 else 0,
-        )
-    steps = await usage_repo.get_per_step_stats(session_id)
-    assert [r["step_index"] for r in steps] == [1, 2, 3]
-    assert [r["total_tokens"] for r in steps] == [300, 300, 300]
-    assert [r["context_occupancy"] for r in steps] == [0, 0, 900]
-
-
-@pytest.mark.asyncio
-async def test_get_efficiency_final_context_uses_occupancy(usage_repo, session_id):
-    await usage_repo.record(
-        session_id=session_id,
-        provider="acme",
-        model="model-x",
-        total_tokens=3000,
-        context_window=16000,
-        prompt_tokens=2000,
-        completion_tokens=1000,
-        context_occupancy=2400,
-    )
-    eff = await usage_repo.get_efficiency(session_id)
-    assert eff["total_tokens_consumed"] == 3000
-    assert eff["final_context_used"] == 2400
-    assert eff["average_context_utilization"] == pytest.approx(2400 / 3000, abs=0.001)
-
-
-@pytest.mark.asyncio
-async def test_get_efficiency_legacy_row_falls_back_to_billed(usage_repo, session_id):
-    await usage_repo.record(
-        session_id=session_id,
-        provider="acme",
-        model="model-x",
-        total_tokens=3000,
-        context_window=16000,
-        prompt_tokens=2000,
-        completion_tokens=1000,
-    )
-    eff = await usage_repo.get_efficiency(session_id)
-    assert eff["final_context_used"] == 3000
-    assert eff["average_context_utilization"] == pytest.approx(1.0, abs=0.001)
-
-
-@pytest.mark.asyncio
-async def test_get_efficiency_omits_placeholder_scaffolding(usage_repo, session_id):
-    await usage_repo.record(
-        session_id=session_id,
-        provider="acme",
-        model="model-x",
-        total_tokens=1500,
-        context_window=16000,
-        prompt_tokens=1000,
-        completion_tokens=500,
-        context_occupancy=1200,
-    )
-
-    eff = await usage_repo.get_efficiency(session_id)
-
-    assert "waste_ratio" not in eff
-    assert "summarization_count" not in eff
 
 
 class _Provider:
@@ -213,3 +135,8 @@ async def test_execute_persists_billed_and_occupancy_separately(
     assert row["prompt_tokens"] == 1000
     assert row["completion_tokens"] == 500
     assert row["percent"] == pytest.approx(1200 / 16000 * 100, abs=0.001)
+    updated = await session_repo.get(session.id)
+    assert updated is not None
+    assert updated.context_used == 1200
+    assert updated.context_window == 16000
+    assert updated.context_percent == pytest.approx(7.5)

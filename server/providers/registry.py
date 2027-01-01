@@ -35,18 +35,46 @@ def _model_supports_thinking(provider_name: str, model_id: str) -> bool:
     return bool(caps.get("thinking", False))
 
 
-def _resolve_model_defaults(provider_name: str, model_id: str) -> dict[str, float | int]:
+def _resolve_model_defaults(
+    provider_name: str, model_id: str, base_url: str | None = None
+) -> dict[str, float | int]:
     info = _get_model_info(provider_name, model_id)
     ctx = info.get("context_window", DEFAULT_CONTEXT_WINDOW)
+    if provider_name in {"local_llm", "openai_compatible"} and base_url:
+        from server.providers.runtime_context import get_runtime_context_window
+
+        runtime_ctx = get_runtime_context_window(base_url, model_id)
+        if runtime_ctx is not None:
+            ctx = runtime_ctx
     max_tokens = info.get("max_output_tokens")
     if max_tokens is None:
         max_tokens = default_max_tokens_for_context(ctx)
-    temperature = info.get("default_temperature", DEFAULT_LLM_TEMPERATURE)
+    temperature = (
+        0.3
+        if provider_name == "local_llm"
+        else info.get("default_temperature", DEFAULT_LLM_TEMPERATURE)
+    )
     return {"max_tokens": int(max_tokens), "temperature": float(temperature)}
 
+def _create_provider(name: str, config: ProviderConfig) -> BaseProvider:
+    if not config.model or not config.model.strip():
+        raise ValueError(f"Provider '{name}' has no model")
+    catalog_thinking = _model_supports_thinking(name, config.model)
+    model_defaults = _resolve_model_defaults(name, config.model, config.base_url)
+    return LLMProvider(
+        name=name,
+        api_key=config.api_key,
+        base_url=config.base_url,
+        model=config.model,
+        max_tokens=int(model_defaults["max_tokens"]),
+        temperature=model_defaults["temperature"],
+        enable_thinking=getattr(config, "enable_thinking", False) or catalog_thinking,
+        reasoning_budget=getattr(config, "reasoning_budget", None),
+        reasoning_effort=getattr(config, "reasoning_effort", None),
+    )
 
 class ProviderRegistry:
-    def __init__(self):
+    def __init__(self) -> None:
         self._providers: dict[str, BaseProvider] = {}
 
     def register(self, name: str, provider: BaseProvider) -> None:
@@ -67,24 +95,11 @@ class ProviderRegistry:
         return list(self._providers.keys())
 
     def update_provider(self, name: str, config: ProviderConfig) -> BaseProvider | None:
-        """Re-instantiate a single provider in-place without touching others."""
         if not config.model or not config.model.strip():
             self._providers.pop(name, None)
             return None
         try:
-            catalog_thinking = _model_supports_thinking(name, config.model)
-            model_defaults = _resolve_model_defaults(name, config.model)
-            provider = LLMProvider(
-                name=name,
-                api_key=config.api_key,
-                base_url=config.base_url,
-                model=config.model,
-                max_tokens=int(model_defaults["max_tokens"]),
-                temperature=model_defaults["temperature"],
-                enable_thinking=getattr(config, "enable_thinking", False) or catalog_thinking,
-                reasoning_budget=getattr(config, "reasoning_budget", None),
-                reasoning_effort=getattr(config, "reasoning_effort", None),
-            )
+            provider = _create_provider(name, config)
             self._providers[name] = provider
             return provider
         except Exception as e:
@@ -92,7 +107,6 @@ class ProviderRegistry:
             return self._providers.get(name)
 
     def remove_provider(self, name: str) -> None:
-        """Remove a provider from the registry."""
         self._providers.pop(name, None)
 
     @classmethod
@@ -104,19 +118,7 @@ class ProviderRegistry:
             if not config.model or not config.model.strip():
                 continue
             try:
-                catalog_thinking = _model_supports_thinking(name, config.model)
-                model_defaults = _resolve_model_defaults(name, config.model)
-                provider = LLMProvider(
-                    name=name,
-                    api_key=config.api_key,
-                    base_url=config.base_url,
-                    model=config.model,
-                    max_tokens=int(model_defaults["max_tokens"]),
-                    temperature=model_defaults["temperature"],
-                    enable_thinking=getattr(config, "enable_thinking", False) or catalog_thinking,
-                    reasoning_budget=getattr(config, "reasoning_budget", None),
-                    reasoning_effort=getattr(config, "reasoning_effort", None),
-                )
+                provider = _create_provider(name, config)
                 registry.register(name, provider)
             except Exception as e:
                 logger.warning("Skipping provider '%s' in registry: %s", name, e)

@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import hashlib
+import importlib
 import logging
-from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -10,36 +9,13 @@ from server.providers.token_counter import TokenCounter
 from server.workspace.ignore import get_matcher
 
 logger = logging.getLogger(__name__)
-LANGUAGE_MAP = {
-    ".py": "Python",
-    ".ts": "TypeScript",
-    ".tsx": "TypeScript",
-    ".js": "JavaScript",
-    ".jsx": "JavaScript",
-    ".go": "Go",
-    ".rs": "Rust",
-    ".java": "Java",
-    ".rb": "Ruby",
-    ".c": "C",
-    ".cpp": "C++",
-    ".h": "C/C++ Header",
-    ".css": "CSS",
-    ".html": "HTML",
-    ".json": "JSON",
-    ".yaml": "YAML",
-    ".yml": "YAML",
-    ".toml": "TOML",
-    ".md": "Markdown",
-    ".sql": "SQL",
-    ".sh": "Shell",
-    ".bash": "Shell",
-}
+
 TREE_SITTER_EXTENSIONS = {
     ".py": "python",
     ".js": "javascript",
+    ".jsx": "javascript",
     ".ts": "typescript",
     ".tsx": "typescript",
-    ".jsx": "javascript",
     ".go": "go",
     ".rs": "rust",
     ".java": "java",
@@ -48,43 +24,34 @@ TREE_SITTER_EXTENSIONS = {
     ".cpp": "cpp",
     ".h": "c",
 }
-DEFINITION_QUERIES: dict[str, str | list[str]] = {
-    "python": " (function_definition name: (identifier) @name) @def (class_definition name: (identifier) @name) @def ",
-    "javascript": " (function_declaration name: (identifier) @name) @def (class_declaration name: (identifier) @name) @def (lexical_declaration (variable_declarator name: (identifier) @name)) @def ",
-    "typescript": " (function_signature name: (identifier) @name) @def (class_declaration name: (type_identifier) @name) @def (interface_declaration name: (type_identifier) @name) @def (type_alias_declaration name: (type_identifier) @name) @def (lexical_declaration (variable_declarator name: (identifier) @name)) @def ",
-    "go": " (function_declaration name: (identifier) @name) @def (type_declaration (type_spec name: (type_identifier) @name)) @def ",
-    "rust": " (function_item name: (identifier) @name) @def (struct_item name: (type_identifier) @name) @def (enum_item name: (type_identifier) @name) @def (impl_item name: (type_identifier) @name) @def (trait_item name: (type_identifier) @name) @def ",
-    "java": [
-        "(method_declaration name: (identifier) @name) @def",
-        "(class_declaration name: (identifier) @name) @def",
-        "(interface_declaration name: (identifier) @name) @def",
-    ],
-    "ruby": [
-        "(method name: (identifier) @name) @def",
-        "(class name: (constant) @name) @def",
-        "(module name: (constant) @name) @def",
-    ],
-    "c": [
-        "(function_declarator declarator: (identifier) @name) @def",
-        "(type_definition (type_identifier) @name) @def",
-        "(struct_specifier name: (type_identifier) @name) @def",
-    ],
-    "cpp": [
-        "(function_declarator declarator: (identifier) @name) @def",
-        "(class_specifier name: (type_identifier) @name) @def",
-        "(struct_specifier name: (type_identifier) @name) @def",
-    ],
+_TS_LANGUAGE_LOADERS: dict[str, tuple[str, str]] = {
+    "python": ("tree_sitter_python", "language"),
+    "javascript": ("tree_sitter_javascript", "language"),
+    "typescript": ("tree_sitter_typescript", "language_typescript"),
+    "typescript_tsx": ("tree_sitter_typescript", "language_tsx"),
+    "go": ("tree_sitter_go", "language"),
+    "rust": ("tree_sitter_rust", "language"),
+    "java": ("tree_sitter_java", "language"),
+    "ruby": ("tree_sitter_ruby", "language"),
+    "c": ("tree_sitter_c", "language"),
+    "cpp": ("tree_sitter_c", "language"),
+}
+DEFINITION_QUERIES: dict[str, str] = {
+    "python": "(function_definition name: (identifier) @name) @def (class_definition name: (identifier) @name) @def",
+    "javascript": "(function_declaration name: (identifier) @name) @def (class_declaration name: (identifier) @name) @def (lexical_declaration (variable_declarator name: (identifier) @name)) @def",
+    "typescript": "(function_signature name: (identifier) @name) @def (class_declaration name: (type_identifier) @name) @def (interface_declaration name: (type_identifier) @name) @def (type_alias_declaration name: (type_identifier) @name) @def (lexical_declaration (variable_declarator name: (identifier) @name)) @def",
+    "go": "(function_declaration name: (identifier) @name) @def (type_declaration (type_spec name: (type_identifier) @name)) @def",
+    "rust": "(function_item name: (identifier) @name) @def (struct_item name: (type_identifier) @name) @def (enum_item name: (type_identifier) @name) @def (impl_item name: (type_identifier) @name) @def (trait_item name: (type_identifier) @name) @def",
+    "java": "(method_declaration name: (identifier) @name) @def\n(class_declaration name: (identifier) @name) @def\n(interface_declaration name: (identifier) @name) @def",
+    "ruby": "(method name: (identifier) @name) @def\n(class name: (constant) @name) @def\n(module name: (constant) @name) @def",
+    "c": "(function_declarator declarator: (identifier) @name) @def\n(type_definition (type_identifier) @name) @def\n(struct_specifier name: (type_identifier) @name) @def",
+    "cpp": "(function_declarator declarator: (identifier) @name) @def\n(class_specifier name: (type_identifier) @name) @def\n(struct_specifier name: (type_identifier) @name) @def",
 }
 
 
-
 class RepoMap:
-    def __init__(
-        self, workspace_root: str, refresh: str = "auto", map_mul_no_files: int = 2
-    ) -> None:
+    def __init__(self, workspace_root: str | Path) -> None:
         self.root = Path(workspace_root).resolve()
-        self.refresh = refresh
-        self.map_mul_no_files = map_mul_no_files
         self._symbol_cache: dict[str, dict[str, Any]] = {}
         self._language_cache: dict[str, Any] = {}
         self._file_cache: list[Path] | None = None
@@ -101,29 +68,24 @@ class RepoMap:
         files: set[str] = set()
         code, stdout, _ = git._run("ls-files")
         if code == 0:
-            for line in stdout.splitlines():
-                line = line.strip()
-                if line:
-                    files.add(line)
+            files.update(line.strip() for line in stdout.splitlines() if line.strip())
         code, stdout, _ = git._run("status", "--porcelain", "--untracked-files=all")
         if code == 0:
             for line in stdout.splitlines():
                 line = line.rstrip("\n")
-                if len(line) < 4 or line[:2] != "??":
-                    continue
-                rel = line[3:]
-                if self._matcher.is_ignored(rel):
-                    continue
-                files.add(rel)
+                if len(line) >= 4 and line[:2] == "??":
+                    rel = line[3:]
+                    if not self._matcher.is_ignored(rel):
+                        files.add(rel)
         result: list[str] = []
         for rel in files:
             candidate = (self.root / rel).resolve()
             try:
-                candidate.relative_to(self.root)
+                rel_posix = candidate.relative_to(self.root).as_posix()
             except ValueError:
                 continue
             if candidate.is_file():
-                result.append(candidate.relative_to(self.root).as_posix())
+                result.append(rel_posix)
         return sorted(result)
 
     def _list_files(self) -> list[Path]:
@@ -131,97 +93,35 @@ class RepoMap:
         git_files = self._get_git_files()
         if git_files is not None:
             return [self.root / f for f in git_files]
-        result: list[Path] = []
-        for f in self.root.rglob("*"):
-            if not f.is_file():
-                continue
-            rel = f.relative_to(self.root)
-            if self._matcher.is_ignored(rel):
-                continue
-            result.append(f)
-        return result
+        return [
+            f
+            for f in self.root.rglob("*")
+            if f.is_file() and not self._matcher.is_ignored(f.relative_to(self.root))
+        ]
 
     def _iter_files(self) -> list[Path]:
         if self._file_cache is None:
             self._file_cache = self._list_files()
         return self._file_cache
 
-    def _snapshot(self) -> str:
-        h = hashlib.md5()
-        for f in self._list_files():
-            try:
-                st = f.stat()
-            except OSError:
-                continue
-            try:
-                rel = f.relative_to(self.root).as_posix()
-            except ValueError:
-                continue
-            h.update(f"{rel}|{st.st_mtime_ns}|{st.st_size}".encode("utf-8", "replace"))
-        if self.refresh == "auto":
-            try:
-                from server.workspace.git import GitOps
-
-                git = GitOps(str(self.root))
-                if git.is_git_repo():
-                    code, out, _ = git._run("rev-parse", "HEAD")
-                    if code == 0 and out.strip():
-                        h.update(out.strip().encode("utf-8"))
-            except Exception:
-                pass
-        return h.hexdigest()
-
     def _get_language(self, lang_name: str) -> Any | None:
         if lang_name in self._language_cache:
             return self._language_cache[lang_name]
+        spec = _TS_LANGUAGE_LOADERS.get(lang_name)
+        if spec is None:
+            self._language_cache[lang_name] = None
+            return None
+        module_name, fn_name = spec
         try:
             from tree_sitter import Language as TSLanguage
 
-            if lang_name == "python":
-                from tree_sitter_python import language as py_lang
-
-                lang_obj = TSLanguage(py_lang())
-            elif lang_name == "javascript":
-                from tree_sitter_javascript import language as js_lang
-
-                lang_obj = TSLanguage(js_lang())
-            elif lang_name == "typescript":
-                from tree_sitter_typescript import language_typescript as ts_lang
-
-                lang_obj = TSLanguage(ts_lang())
-            elif lang_name == "typescript_tsx":
-                from tree_sitter_typescript import language_tsx as tsx_lang
-
-                lang_obj = TSLanguage(tsx_lang())
-            elif lang_name == "go":
-                from tree_sitter_go import language as go_lang
-
-                lang_obj = TSLanguage(go_lang())
-            elif lang_name == "rust":
-                from tree_sitter_rust import language as rust_lang  # type: ignore[import-not-found]
-
-                lang_obj = TSLanguage(rust_lang())
-            elif lang_name == "java":
-                from tree_sitter_java import language as java_lang
-
-                lang_obj = TSLanguage(java_lang())
-            elif lang_name == "ruby":
-                from tree_sitter_ruby import language as ruby_lang  # type: ignore[import-not-found]
-
-                lang_obj = TSLanguage(ruby_lang())
-            elif lang_name in ("c", "cpp"):
-                from tree_sitter_c import language as c_lang  # type: ignore[import-not-found]
-
-                lang_obj = TSLanguage(c_lang())
-            else:
-                self._language_cache[lang_name] = None
-                return None
-            self._language_cache[lang_name] = lang_obj
-            return lang_obj
+            mod = importlib.import_module(module_name)
+            lang_obj = TSLanguage(getattr(mod, fn_name)())
         except ImportError:
             logger.debug("Tree-sitter language not available: %s", lang_name)
-            self._language_cache[lang_name] = None
-            return None
+            lang_obj = None
+        self._language_cache[lang_name] = lang_obj
+        return lang_obj
 
     def _extract_symbols(self, file_path: Path) -> list[dict[str, Any]]:
         cache_key = str(file_path)
@@ -233,89 +133,54 @@ class RepoMap:
         if cached is not None and cached.get("mtime") == mtime:
             return cached["symbols"]
         symbols: list[dict[str, Any]] = []
-        ext = file_path.suffix.lower()
-        lang_name = TREE_SITTER_EXTENSIONS.get(ext)
+        lang_name = TREE_SITTER_EXTENSIONS.get(file_path.suffix.lower())
         if lang_name:
             lang = self._get_language(lang_name)
-            query_patterns = DEFINITION_QUERIES.get(lang_name)
-            if lang is not None and query_patterns:
+            query_scm = DEFINITION_QUERIES.get(lang_name)
+            if lang is not None and query_scm:
                 try:
-                    source = file_path.read_text(encoding="utf-8", errors="replace")
-                    source_bytes = source.encode("utf-8")
+                    source_bytes = file_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).encode("utf-8")
                     from tree_sitter import Parser, Query, QueryCursor
 
-                    parser = Parser(lang)
-                    tree = parser.parse(source_bytes)
-                    if isinstance(query_patterns, list):
-                        query_scm = "\n".join(query_patterns)
-                    else:
-                        query_scm = query_patterns
+                    tree = Parser(lang).parse(source_bytes)
                     query = Query(lang, query_scm)
                     captures: dict[str, list[Any]] = {}
                     if hasattr(query, "captures"):
                         captures = query.captures(tree.root_node)
                     else:
-                        cursor = QueryCursor(query)
-                        for _pattern_index, groups in cursor.matches(tree.root_node):
+                        for _, groups in QueryCursor(query).matches(tree.root_node):
                             for cap_name, nodes in groups.items():
                                 captures.setdefault(cap_name, []).extend(nodes)
                     seen_names: set[str] = set()
                     for capture_name, nodes in captures.items():
                         if not (capture_name == "name" or capture_name.startswith("name.")):
                             continue
-                        kind = (
-                            "def"
-                            if ".definition." in capture_name or capture_name == "name"
-                            else "ref"
-                        )
                         for node in nodes:
-                            raw_text = node.text
-                            if raw_text is None:
+                            if node.text is None:
                                 continue
-                            name = raw_text.decode("utf-8", errors="replace")
-                            if name in seen_names:
-                                continue
-                            seen_names.add(name)
-                            symbols.append(
-                                {"name": name, "kind": kind, "line": node.start_point[0]}
-                            )
+                            name = node.text.decode("utf-8", errors="replace")
+                            if name not in seen_names:
+                                seen_names.add(name)
+                                symbols.append({"name": name, "line": node.start_point[0]})
                 except Exception as e:
                     logger.debug("Failed to extract symbols from %s: %s", file_path, e)
         self._symbol_cache[cache_key] = {"mtime": mtime, "symbols": symbols}
         return symbols
 
-    def _build_reference_graph(
-        self, all_files: list[Path]
-    ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-        defines: dict[str, set[str]] = defaultdict(set)
-        references: dict[str, set[str]] = defaultdict(set)
-        for file_path in all_files:
-            symbols = self._extract_symbols(file_path)
-            rel = file_path.relative_to(self.root).as_posix()
-            for sym in symbols:
-                if sym["kind"] == "def":
-                    defines[sym["name"]].add(rel)
-                else:
-                    references[sym["name"]].add(rel)
-        return (dict(defines), dict(references))
-
     def _rank_files(self, all_files: list[Path]) -> list[str]:
-        """Order files by structural centrality: definitions first, then reach."""
         if not all_files:
             return []
-        defines, references = self._build_reference_graph(all_files)
-        file_scores: dict[str, float] = {}
-        for file_path in all_files:
-            rel = file_path.relative_to(self.root).as_posix()
-            score = 1.0
-            names_defined = {name for name, files in defines.items() if rel in files}
-            score += len(names_defined) * 2.0
-            for name in names_defined:
-                referencing_files = references.get(name, set())
-                score += len(referencing_files) * 0.5
-            file_scores[rel] = score
-        ranked = sorted(file_scores.items(), key=lambda x: -x[1])
-        return [rel for rel, _ in ranked]
+        scored = [
+            (
+                file_path.relative_to(self.root).as_posix(),
+                1.0 + len(self._extract_symbols(file_path)) * 2.0,
+            )
+            for file_path in all_files
+        ]
+        scored.sort(key=lambda item: -item[1])
+        return [rel for rel, _ in scored]
 
     def get_structure(self, max_depth: int = 3) -> dict[str, Any]:
         structure: dict[str, Any] = {"name": self.root.name, "type": "directory", "children": []}
@@ -338,116 +203,57 @@ class RepoMap:
             if item.is_dir():
                 if self._matcher.is_ignored_dir(rel):
                     continue
-            elif self._matcher.is_ignored(rel):
-                continue
-            node: dict[str, Any] = {
-                "name": item.name,
-                "type": "directory" if item.is_dir() else "file",
-            }
-            if item.is_dir():
-                node["children"] = []
+                node: dict[str, Any] = {"name": item.name, "type": "directory", "children": []}
                 self._scan(item, node["children"], depth + 1, max_depth)
                 if not node["children"] and depth + 1 < max_depth:
                     continue
             else:
+                if self._matcher.is_ignored(rel):
+                    continue
                 try:
-                    node["size"] = item.stat().st_size
+                    size = item.stat().st_size
                 except OSError:
-                    node["size"] = 0
+                    size = 0
+                node = {"name": item.name, "type": "file", "size": size}
             children.append(node)
-
-    def get_summary(self) -> str:
-        counts: dict[str, int] = {}
-        total_files = 0
-        for f in self._iter_files():
-            total_files += 1
-            ext = f.suffix.lower()
-            lang = LANGUAGE_MAP.get(ext, ext.lstrip(".") or "other")
-            counts[lang] = counts.get(lang, 0) + 1
-        if not counts:
-            return "Empty repository."
-        sorted_counts = sorted(counts.items(), key=lambda x: -x[1])
-        parts = [f"{lang}: {count}" for lang, count in sorted_counts[:10]]
-        return f"Total: {total_files} files. Top languages: {', '.join(parts)}"
-
-    def get_key_files(self) -> list[str]:
-        key_names = {
-            "package.json",
-            "pyproject.toml",
-            "Cargo.toml",
-            "go.mod",
-            "Makefile",
-            "Dockerfile",
-            "docker-compose.yml",
-            ".gitignore",
-            ".env.example",
-            "README.md",
-            "tsconfig.json",
-            "setup.py",
-            "setup.cfg",
-        }
-        found = []
-        for f in self._iter_files():
-            if f.name in key_names:
-                try:
-                    found.append(f.relative_to(self.root).as_posix())
-                except ValueError:
-                    pass
-            if len(found) >= 20:
-                break
-        return sorted(found)
-
 
     def _count_tokens(self, text: str) -> int:
         return self._token_counter.count(text, "cl100k_base")
 
-    def _build_symbol_blocks(
-        self, ranked_files: list[str], max_files: int
-    ) -> list[tuple[str, str]]:
+    def _build_symbol_blocks(self, ranked_files: list[str]) -> list[tuple[str, str]]:
         blocks: list[tuple[str, str]] = []
-        for rel_path in ranked_files[:max_files]:
-            file_path = self.root / rel_path
-            symbols = self._extract_symbols(file_path)
-            defs = [s for s in symbols if s["kind"] == "def"]
+        for rel_path in ranked_files:
+            defs = self._extract_symbols(self.root / rel_path)
             if defs:
-                def_names = []
-                for d in defs[:10]:
-                    name = d["name"]
-                    if len(name) > 100:
-                        name = name[:97] + "..."
-                    def_names.append(f"  {name} (line {d['line']})")
-                blocks.append((rel_path, "\n" + rel_path + ":\n" + "\n".join(def_names)))
+                def_names = [
+                    f"  {d['name'][:97] + '...' if len(d['name']) > 100 else d['name']} (line {d['line']})"
+                    for d in defs[:10]
+                ]
+                blocks.append((rel_path, f"\n{rel_path}:\n" + "\n".join(def_names)))
         return blocks
 
     def _fit_blocks_to_budget(
         self, blocks: list[tuple[str, str]], base_text: str, max_tokens: int
     ) -> list[tuple[str, str]]:
         header = "Key Definitions:"
-        lo, hi = (0, len(blocks))
-        best = 0
+        lo, hi, best = 0, len(blocks), 0
         while lo <= hi:
             mid = (lo + hi) // 2
             symbols_text = "".join(b[1] for b in blocks[:mid])
-            total = self._count_tokens(base_text + "\n\n" + header + symbols_text)
-            if total <= max_tokens:
+            if self._count_tokens(f"{base_text}\n\n{header}{symbols_text}") <= max_tokens:
                 best = mid
                 lo = mid + 1
             else:
                 hi = mid - 1
         return blocks[:best]
 
-
     def _format_tree(self, node: dict[str, Any], prefix: str = "", is_last: bool = True) -> str:
-        lines: list[str] = []
-        connector = "" if prefix == "" else "└── " if is_last else "├── "
-        name = node["name"]
-        if node["type"] == "directory":
-            lines.append(f"{prefix}{connector}{name}/")
-        else:
-            lines.append(f"{prefix}{connector}{name}")
+        connector = "" if prefix == "" else ("└── " if is_last else "├── ")
+        suffix = "/" if node["type"] == "directory" else ""
+        lines = [f"{prefix}{connector}{node['name']}{suffix}"]
         children = node.get("children", [])
+        child_prefix = prefix + ("" if prefix == "" else ("    " if is_last else "│   "))
         for i, child in enumerate(children):
-            child_prefix = prefix + ("" if prefix == "" else "    " if is_last else "│   ")
             lines.append(self._format_tree(child, child_prefix, i == len(children) - 1))
         return "\n".join(lines)
 
@@ -455,12 +261,9 @@ class RepoMap:
         return len(self._iter_files())
 
     def iter_tracked_files(self) -> list[Path]:
-        """The files this map is built from. Public so a caller can cheaply probe
-        whether a previously rendered map is still current."""
         return self._iter_files()
 
     def invalidate(self) -> None:
-        """Drop the file listing and parsed symbols so the next render rebuilds."""
         self._file_cache = None
         self._symbol_cache.clear()
 
@@ -468,22 +271,15 @@ class RepoMap:
         all_files = self._iter_files()
         if not all_files:
             return ""
-
-        structure = self.get_structure()
-        tree_text = self._format_tree(structure)
-        base_text = f"Directory Structure:\n{tree_text}"
-
+        base_text = f"Directory Structure:\n{self._format_tree(self.get_structure())}"
         if self._count_tokens(base_text) > max_tokens:
             lines = base_text.splitlines()
             while lines and self._count_tokens("\n".join(lines)) > max_tokens:
                 lines.pop()
             return "\n".join(lines)
-
-        ranked_files = self._rank_files(all_files)
-        blocks = self._build_symbol_blocks(ranked_files, max_files=len(ranked_files))
+        blocks = self._build_symbol_blocks(self._rank_files(all_files))
         fitted = self._fit_blocks_to_budget(blocks, base_text, max_tokens)
         if fitted:
-            symbols_text = "".join(b[1] for b in fitted)
-            return f"{base_text}\n\nKey Definitions:{symbols_text}"
+            return f"{base_text}\n\nKey Definitions:{''.join(b[1] for b in fitted)}"
         return base_text
 

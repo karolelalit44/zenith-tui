@@ -11,12 +11,6 @@ _SHELL_TOOLS = (BASH_TOOL, TERMINAL_TOOL)
 
 
 class SafetyCheckMiddleware(ToolMiddleware):
-    """Hard-block destructive shell commands.
-
-    This is the only execution rule in the module: Zenith has no permission
-    tiers and no approval flow, so a command is either blocked outright or it
-    runs. Refusal is name/pattern-based, not a sandbox.
-    """
 
     async def before_execute(
         self, name: str, params: dict[str, Any], ctx: ToolContext

@@ -19,12 +19,6 @@ def _get_counter() -> TokenCounter:
 def estimate_tool_schema_tokens(
     schema: dict, description: str, model: str = DEFAULT_TOKENIZER_MODEL
 ) -> int:
-    """Estimate the input tokens an OpenAI-style tool definition consumes for ``model``.
-
-    This is the canonical baseline measurement for schema-token budgets: the
-    serialized ``type/function/name/description/parameters`` envelope rather than
-    the raw schema dict, because that is what the provider prompt actually receives.
-    """
     tool = {
         "type": "function",
         "function": {
@@ -40,7 +34,6 @@ def estimate_tool_schema_tokens(
 def measure_registry_schema_tokens(
     registry: ToolRegistry, model: str = DEFAULT_TOKENIZER_MODEL
 ) -> dict:
-    """Return the per-tool and total schema-token baseline for a registry."""
     per_tool: dict[str, int] = {}
     total = 0
     for schema in registry.get_schemas():

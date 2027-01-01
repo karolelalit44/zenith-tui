@@ -19,9 +19,9 @@ dependencies = [
     "pydantic>=2.0,<3.0",
     "click>=8.1,<9.0",
     "httpx>=0.27,<1.0",
-    "websockets>=12.0,<14.0",
     "json_repair>=0.61,<1.0",
     "pathspec>=0.12,<2.0",
+    "pypdf>=5,<6",
     "tree-sitter>=0.24,<0.26",
     "tree-sitter-python>=0.25,<1.0",
     "tree-sitter-javascript>=0.25,<1.0",
@@ -36,6 +36,7 @@ dependencies = [
 [project.optional-dependencies]
 llm = [
     "litellm>=1.35,<2.0",
+    "openai>=1.0,<3.0",
     "tiktoken>=0.7,<1.0",
 ]
 dev = [
@@ -56,30 +57,24 @@ pythonpath = ["."]
 markers = [
     "slow: tests that require a live server subprocess (use: pytest -m slow)",
 ]
-# No --ignore entries: the three E2E suites they once excluded were deleted in
-# b0740be. A --ignore for a path that does not resolve is inert, and worse, it
-# silently excludes any file later created at that exact path.
 
 [tool.ruff]
 line-length = 100
 extend-exclude = ["ref_repo"]
 
 [tool.ruff.lint]
-# Repository-wide lint conventions — intentional patterns, enforced by review/tests:
-#   BLE001  Broad `except Exception` is deliberate across the agent/tool/workspace
-#           layers so every failure is surfaced as a recoverable error/message.
-#   DTZ005  Storage timestamps are naive datetimes; keeping them tz-naive is a
-#           deliberate schema choice (avoids a silent format switch).
-#   S110    Silent exception swallowing during best-effort / cleanup paths.
-#   S112    Silent `continue` during best-effort per-item iteration.
+# BLE001/S110/S112: agent/tool/cleanup boundaries intentionally catch broad exceptions.
+# DTZ005: persisted storage timestamps intentionally remain tz-naive.
 ignore = ["BLE001", "DTZ005", "S110", "S112"]
 
 [tool.ruff.lint.per-file-ignores]
-"server/tests/conftest.py" = ["E402"]  # env vars must be set before zenith imports
-"server/tests/test_workspace.py" = ["PLW1510"]  # git init/config setup runs: exit code not asserted
+"server/tests/conftest.py" = ["E402"]
+"server/tests/test_workspace.py" = ["PLW1510"]
 
 [tool.mypy]
 python_version = "3.12"
+show_error_codes = true
+warn_unused_ignores = false
 exclude = [
     "ref_repo/",
     "test_api\\.py$",

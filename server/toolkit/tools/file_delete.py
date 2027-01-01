@@ -20,19 +20,10 @@ from ..journal import JOURNAL
 from ..path_validator import not_found_error, path_rejection_error, validate_path
 from .file_mutation_queue import FILE_MUTATION_QUEUE
 
-
 MAX_DELETE_TREE_ENTRIES = 50_000
 
 
 def _count_entries(root: Path, cap: int = MAX_DELETE_TREE_ENTRIES) -> tuple[int, bool]:
-    """``(entries, hit_cap)`` for a tree.
-
-    The count is bounded and the bound is reported. Walking an unbounded tree
-    to produce a summary number means a ``node_modules``-sized delete holds the
-    workspace mutation lock for the entire traversal, blocking every other
-    writer for as long as the summary takes. The cap keeps the lock hold time
-    proportional to the delete itself rather than to a cosmetic number.
-    """
     count = 0
     for _ in root.rglob("*"):
         count += 1
@@ -56,13 +47,6 @@ def _journal_delete(resolved: Path, rel_path: str, before: bytes | None) -> None
 
 
 def _journal_dir_delete(resolved: Path, rel_path: str) -> None:
-    """Record a recursive delete so the journal can report it.
-
-    The tree's contents are not retained: a deleted ``node_modules`` would put
-    hundreds of megabytes in memory to make an undo possible, and a directory
-    tree is not something this agent recreated. Reverting removes the entry and
-    reports that the tree's contents were not retained, which is honest.
-    """
     session_id = current_tool_session_id.get() or ""
     if not session_id:
         return
@@ -138,8 +122,6 @@ class FileDeleteTool(BaseTool):
             )
 
         try:
-            # Serialize the destructive mutation so a concurrent tool cannot
-            # recreate a path mid-delete (opencode's file-mutation Semaphore).
             async with FILE_MUTATION_QUEUE.mutation(workspace_root):
                 if resolved.is_dir():
                     removed, hit_cap = _count_entries(resolved)

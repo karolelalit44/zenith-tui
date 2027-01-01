@@ -15,20 +15,8 @@ interface SuccessCardProps {
   turnEvents?: ScenarioEvent[];
 }
 
-/**
- * Core glyph per breath tick: dim quiet → charge → ignited Zenith core → release.
- * All frames are large, heavyweight glyphs (no small `*`/`+` cores) so the
- * loading reticle reads clearly instead of a faint `·+·`.
- */
 const RETICLE_FRAMES = ['◌', '❂', '⨳', '❂'] as const;
 
-/**
- * Isolated 100ms-tick reticle pulse: the four-fold core presses through the
- * quiet dim `◌`, charges as the bold `❂`, and ignites into the `⨳` Zenith core
- * before releasing. Symmetric `·` rays frame it, and every glyph is colored
- * purely from the theme. Only this tiny node subscribes to the shared tick
- * while the turn runs; the memoized SuccessCard never re-renders per tick.
- */
 const ReticlePulse: React.FC = React.memo(() => {
   const { theme } = useTheme();
   const tick = useAnimationTick();
@@ -52,12 +40,6 @@ export const SuccessCard: React.FC<SuccessCardProps> = React.memo(({ event, cont
 
   const isLiveRunning = Boolean(context?.isRunning && !context?.isHistorical);
 
-  // Duration in whole 1-second increments (updates only on 1s changes).
-  // Prefer the server-reported elapsedMs. The shared tick is ONLY a render
-  // signal — `tick * 100` would measure time since APP LAUNCH (the tick
-  // counter is global and never resets per turn), which showed absurd
-  // durations like "32 minutes" on a fresh turn. Measure from this card's
-  // own mount instead, mirroring ToolStepCard's pendingStartRef pattern.
   const runStartRef = useRef<number | null>(null);
   if (isLiveRunning && runStartRef.current === null) {
     runStartRef.current = Date.now();
@@ -68,7 +50,6 @@ export const SuccessCard: React.FC<SuccessCardProps> = React.memo(({ event, cont
   let elapsedMs = reportedElapsedMs > 0 ? reportedElapsedMs : liveElapsedMs;
 
   if (!elapsedMs && !isLiveRunning) {
-    // If completed/historical and no direct elapsedMs was reported, sum durations from events (thinking, tool steps)
     const eventDurations = turnEvents
       ? turnEvents.reduce((acc, ev) => {
           if ('duration' in ev && typeof (ev as { duration?: unknown }).duration === 'number') {
@@ -82,11 +63,6 @@ export const SuccessCard: React.FC<SuccessCardProps> = React.memo(({ event, cont
   }
   const durationStr = formatDuration(elapsedMs || 1000);
 
-  // Used tokens calculation. Authoritative priority:
-  // 1. Composed context occupancy / turn tokens (used) if reported and non-zero
-  // 2. Provider cumulative runTotal if reported and non-zero
-  // 3. Recorded token telemetry in turnEvents (token_usage_recorded / context_updated)
-  // 4. Character-based estimation from turnEvents content
   const reportedUsed =
     typeof event.tokenInfo?.used === 'number' && event.tokenInfo.used > 0 ? event.tokenInfo.used : undefined;
   const reportedRunTotal =
@@ -124,15 +100,19 @@ export const SuccessCard: React.FC<SuccessCardProps> = React.memo(({ event, cont
     event.truncated === true ||
     event.finishReason === 'length' ||
     Boolean(effectiveManifest?.remaining?.some((r) => r.toLowerCase().includes('token limit')));
-  const isComplete =
-    !isTruncated && event.completed !== false && (!effectiveManifest || effectiveManifest.completed !== false);
+  const isComplete = !isTruncated && event.completed !== false && effectiveManifest?.completed !== false;
 
   const metricsParts: (string | React.ReactNode)[] = [];
+  if (isLiveRunning) {
+    metricsParts.push('Working');
+  }
   const rawIters =
     event.iterations !== undefined && event.iterations > 0
       ? event.iterations
-      : Math.max(1, turnEvents ? turnEvents.filter((e) => e.kind === 'tool_step' || e.kind === 'tool_call').length : 1);
-  const iters = rawIters !== undefined ? Math.max(1, rawIters) : undefined;
+      : turnEvents
+        ? turnEvents.filter((e) => e.kind === 'tool_step' || e.kind === 'tool_call').length
+        : 0;
+  const iters = isLiveRunning ? (rawIters > 0 ? rawIters : undefined) : Math.max(1, rawIters);
 
   if (iters !== undefined) {
     metricsParts.push(`${iters} iter${iters === 1 ? '' : 's'}`);
@@ -182,7 +162,7 @@ export const SuccessCard: React.FC<SuccessCardProps> = React.memo(({ event, cont
       paddingX={1}
       marginBottom={1}
     >
-      {/* Left Section: Animated Equalizer Wave (Running) / Status Glyph (Completed/Interrupted) + Metrics */}
+      {}
       <Box flexDirection="row" alignItems="center" flexShrink={1}>
         {isLiveRunning ? (
           <ReticlePulse />
@@ -203,7 +183,7 @@ export const SuccessCard: React.FC<SuccessCardProps> = React.memo(({ event, cont
         <Text color={theme.colors.text.muted}>{metricsNode}</Text>
       </Box>
 
-      {/* Right Section: Esc to cancel while running (hidden when completed or interrupted) */}
+      {}
       {isLiveRunning ? (
         <Box flexShrink={0} marginLeft={1}>
           <Text color={theme.colors.text.dim}>Esc to cancel</Text>

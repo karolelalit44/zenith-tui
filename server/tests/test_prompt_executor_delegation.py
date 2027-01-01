@@ -239,3 +239,10 @@ class TestCrewmateHandoffRegression:
         # the Phase-0 fix: assistant message persisted after the early return
         messages = await executor._message_repo.get_by_session(session.id)
         assert any(m.role == "assistant" for m in messages)
+        children = [
+            item
+            for item in await executor._session_repo.list_all()
+            if item.parent_session_id == session.id
+        ]
+        assert len(children) == 1
+        assert children[0].run_status.value == "idle"

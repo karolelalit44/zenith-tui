@@ -5,7 +5,6 @@ import { useAnimationTick } from '../context/AnimationContext';
 import { useTheme } from '../theme/ThemeContext';
 import { formatDuration } from '../utils/text';
 
-/** Rotating boot-stage captions (generic diagnostics, not scenario-specific). */
 const BOOT_STAGES = [
   'Warming up interface',
   'Loading tool schemas',
@@ -13,17 +12,15 @@ const BOOT_STAGES = [
   'Preparing workspace',
 ] as const;
 
-/** Animated waveform characters used for the sweeping shuttle line. */
 const WAVE_FRAMES = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▇', '▆', '▅', '▄', '▃', '▂'] as const;
 const DOTS = ['   ', '•  ', '•• ', '•••'] as const;
-/** Animated shuttling head width (columns of the sweep). */
+
 const SHUTTLE_HEAD_WIDTH = 3;
 
 export const BootLoading: React.FC = React.memo(() => {
   const { theme } = useTheme();
   const tick = useAnimationTick();
 
-  // Flowing gradient wordmark built from the theme's logo palette (no literals).
   const wordmark = 'ZENITH'.split('').map((ch, index) => (
     <Text key={index} color={theme.colors.logo[(tick + index * 2) % theme.colors.logo.length]} bold>
       {ch}

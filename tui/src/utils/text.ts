@@ -1,15 +1,13 @@
-/** Collapsed preview length for long event messages (errors/warnings). */
 export const MAX_MESSAGE_PREVIEW_LENGTH = 200;
 
-/** Formats a duration in milliseconds into a compact human string.
- *
- * Rules:
- * - Whole-second intervals (< 60s): `2 s`, `3 s`, `33 s`
- *   Sub-second inputs floor to `1 s` so instant calls never read as zero.
- * - Minute-based intervals (>= 60s): `1.2 minutes`, `37.40 minutes`
- * - zero/negative input renders nothing (`''`) so instant calls don't
- *   fake a duration reading.
- */
+export function stripAnsi(text: string): string {
+  return text
+    .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')
+    .replace(/\x1b\].*?(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b[()][0-9A-Za-z]/g, '')
+    .replace(/\x1b[M78=>]/g, '');
+}
+
 export function formatDuration(ms: number): string {
   if (ms <= 0) return '';
   const totalMs = Math.max(1, Math.round(ms));
@@ -22,7 +20,6 @@ export function formatDuration(ms: number): string {
   return `${formattedMins} minutes`;
 }
 
-/** Truncates from the middle, keeping both ends readable (e.g. long model ids). */
 export function truncateMiddle(text: string, maxLength: number): string {
   if (maxLength <= 0) return '';
   if (text.length <= maxLength) return text;
@@ -32,12 +29,10 @@ export function truncateMiddle(text: string, maxLength: number): string {
   return `${text.slice(0, half)}…${text.slice(-tailHalf)}`;
 }
 
-/** Words whose English plural is not just `noun + s`. */
 const IRREGULAR_PLURALS: Record<string, string> = {
   match: 'matches',
 };
 
-/** Singular/plural count phrase: `1 line`, `3 lines`, `1 match`, `5 matches`. */
 export function countWord(count: number, noun: string): string {
   if (count === 1) return `1 ${noun}`;
   return `${count} ${IRREGULAR_PLURALS[noun] ?? `${noun}s`}`;
@@ -57,14 +52,12 @@ export function truncateStart(text: string, maxLength: number): string {
   return `…${text.slice(text.length - (maxLength - 1))}`;
 }
 
-/** Formats a byte count as a compact human-readable string. */
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Flattens a markdown prompt to a single clean line (for banners/frames). */
 export function sanitizeSingleLine(text: string): string {
   return text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // markdown links -> their label
@@ -82,7 +75,6 @@ const DEGENERATE_TOKENS = new Set([
   '[no output]',
 ]);
 
-/** Returns true if the message is empty or consists solely of a degenerate filler token. */
 export function isDegenerateMessage(text: string | null | undefined): boolean {
   if (!text) return true;
   const cleaned = text.trim();
@@ -92,4 +84,3 @@ export function isDegenerateMessage(text: string | null | undefined): boolean {
   const cleanedBare = cleanedLower.replace(/^['"`]+|['"`]+$/g, '');
   return DEGENERATE_TOKENS.has(cleanedBare);
 }
-

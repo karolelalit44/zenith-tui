@@ -11,9 +11,6 @@ from .base import BaseTool, ToolContext, ToolDef, ToolMiddleware, ToolResult
 
 logger = logging.getLogger(__name__)
 
-# Session id for the tool currently executing, taken from server-side state
-# (ToolContext), never from model-supplied input. Tools that need to be
-# session-scoped (e.g. the todo tool) read this instead of holding a global.
 current_tool_session_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "current_tool_session_id", default=None
 )
@@ -23,6 +20,7 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, BaseTool] = {}
         self._middleware: list[ToolMiddleware] = []
+        self.permission_manager: Any | None = None
 
     def register(self, tool: BaseTool) -> None:
         if tool.name in self._tools:
@@ -36,7 +34,6 @@ class ToolRegistry:
         return self._tools.get(name)
 
     def get_definition(self, name: str) -> ToolDef | None:
-        """Expose a legacy registration through the model-facing ToolDef contract."""
         tool = self.get(name)
         if tool is None:
             return None

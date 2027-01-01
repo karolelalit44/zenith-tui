@@ -1,13 +1,5 @@
-"""Module 15 additive interface-lock: editable template files + tagged, composable sections.
-
-The hardcoded instruction constants are Phase-3 removals; this covers the additive template/section surface.
-"""
-
 from server.agents.prompts import (
-    BUILD_MODE_INSTRUCTIONS,
-    PLAN_MODE_INSTRUCTIONS,
     PromptSection,
-    build_plan_system_prompt,
     build_system_prompt,
     compose_system_context,
     default_template_sections,
@@ -17,15 +9,6 @@ from server.config.constants import BUILD_MODE, PLAN_MODE
 
 
 class TestTemplateConstantConsistency:
-    """Guard against drift between the editable template files and the
-    hardcoded (Phase-3-removal) instruction constants."""
-
-    def test_build_template_matches_constant(self):
-        assert load_prompt_template(BUILD_MODE) == BUILD_MODE_INSTRUCTIONS
-
-    def test_plan_template_matches_constant(self):
-        assert load_prompt_template(PLAN_MODE) == PLAN_MODE_INSTRUCTIONS
-
     def test_build_and_plan_templates_differ(self):
         assert load_prompt_template(BUILD_MODE) != load_prompt_template(PLAN_MODE)
 
@@ -116,11 +99,8 @@ class TestBuildSystemPrompt:
         """
         import inspect
 
-        from server.agents.prompts import build_plan_system_prompt, build_system_prompt
-
-        for builder in (build_system_prompt, build_plan_system_prompt):
-            params = set(inspect.signature(builder).parameters)
-            assert not params & {"model_name", "provider_name", "max_context_tokens"}
+        params = set(inspect.signature(build_system_prompt).parameters)
+        assert not params & {"model_name", "provider_name", "max_context_tokens"}
 
     def test_prompt_is_a_pure_function_of_workspace_and_mode(self, tmp_path):
         prompt = build_system_prompt(str(tmp_path), mode=BUILD_MODE)
@@ -200,7 +180,7 @@ class TestPromptPurityAndBuildModeContract:
 class TestPlanModeContract:
     def test_plan_prompt_construction_is_side_effect_free(self, tmp_path):
         assert list(tmp_path.iterdir()) == []
-        build_plan_system_prompt(str(tmp_path))
+        build_system_prompt(str(tmp_path), mode=PLAN_MODE)
         assert list(tmp_path.iterdir()) == []
 
     def test_no_phantom_tools_or_ui_commands_in_plan_template(self):
@@ -223,13 +203,13 @@ class TestPlanModeContract:
         assert "Inspect before planning" in text
 
     def test_plan_mode_on_demand_guidelines(self, tmp_path):
-        prompt = build_plan_system_prompt(str(tmp_path))
+        prompt = build_system_prompt(str(tmp_path), mode=PLAN_MODE)
         assert "get_tool_definition" in prompt
         assert "discover_capabilities" in prompt
         assert "Mode: plan" in prompt
 
     def test_plan_system_prompt_tags(self, tmp_path):
-        prompt = build_plan_system_prompt(str(tmp_path))
+        prompt = build_system_prompt(str(tmp_path), mode=PLAN_MODE)
         assert prompt.count("<instructions>") == 1
         assert prompt.count("</instructions>") == 1
         assert prompt.count("<env>") == 1

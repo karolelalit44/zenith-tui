@@ -31,7 +31,7 @@ interface SearchListProps<T> {
   actions?: SearchListAction<T>[];
   onQueryChange?: (query: string) => void;
   initialSelectedIndex?: number;
-  /** When > 0, paginate the list into fixed-size pages (e.g. 5 models/page). */
+
   pageSize?: number;
 }
 
@@ -90,7 +90,6 @@ export function SearchList<T>({
 
   const safePage = Math.min(page, totalPages - 1);
 
-  // Options available to select/render on the current page (or all when unpaged).
   const viewItems = useMemo(() => {
     if (!paged || !pageSize) return filtered;
     const start = safePage * pageSize;

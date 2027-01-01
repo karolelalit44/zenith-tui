@@ -1,35 +1,13 @@
 import { highlight, supportsLanguage } from 'cli-highlight';
 import type { Theme } from '../theme/theme';
 
-/**
- * A source-code syntax segment with an already-resolved ink color.
- *
- * Rendered "flat" (color resolved here) so callers only need a plain `Text`
- * node per segment. This keeps the highlighting purely theme-driven: the model
- * of ink colors is derived from the active `Theme`, never hardcoded.
- */
 export interface SyntaxSegment {
   text: string;
   color: string;
 }
 
-/**
- * ANSI SGR escape sequence: `<ESC>[<params>m`. Parameters are `;`-separated
- * decimal codes. This regex is the only thing we match against; everything the
- * underlying highlighter emits that we do not recognize is ignored and the
- * current color is carried forward (never breaks rendering).
- */
 const ANSI_ESCAPE_RE = /\x1b\[([0-9;]*)m/g;
 
-/**
- * Map a basic ANSI SGR foreground color code to a semantic theme token.
- *
- * SGR base colors (30-37) and bright variants (90-97) are an external protocol
- * standard (ECMA-48 / ISO 6429) — the only strings we are permitted to hold
- * literally. The *choice of what each code means visually* is delegated to the
- * active theme (not hardcoded), so every supported language/theme maps cleanly
- * without the UI ever embedding a concrete color value.
- */
 function resolveFgColor(code: number, theme: Theme): string {
   const bright = code >= 90 ? code - 60 : code;
   switch (bright) {
@@ -54,12 +32,6 @@ function resolveFgColor(code: number, theme: Theme): string {
   }
 }
 
-/**
- * Highlight `source` into a flat list of colored segments using the active
- * theme. `language` is optional; when omitted the underlying highlighter
- * attempts auto-detection. Never throws on unknown input: if highlighting
- * fails, the whole source is returned as a single plain segment.
- */
 export function highlightCode(source: string, theme: Theme, language?: string): SyntaxSegment[] {
   let ansi: string;
   try {

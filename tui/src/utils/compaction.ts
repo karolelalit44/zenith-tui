@@ -16,18 +16,6 @@ const COMPACTION_KINDS = new Set([
 
 const MAX_NOTES = 3;
 
-/**
- * Fold `context_compaction_started` / `context_compaction_phase` /
- * `context_compacted` / `context_compaction_ended` events into a single
- * `ContextCompactionFlowEvent` so the UI renders ONE continuous status card.
- * Returns `null` when no compaction events are present.
- *
- * Phase precedence:
- *   1. Explicit `context_compaction_phase` events (latest wins).
- *   2. Terminal event (`context_compaction_ended`) → `ready` / `failed`.
- *   3. Any tool-prune (`context_compacted`) → `compacting`.
- *   4. Otherwise `context_compaction_started` → `preparing`.
- */
 export function consolidateCompactionEvents(events: ScenarioEvent[]): ContextCompactionFlowEvent | null {
   const present = events.filter((e) => COMPACTION_KINDS.has(e.kind));
   if (present.length === 0) return null;

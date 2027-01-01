@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from server import workspace
-from server.agents.prompts import build_plan_system_prompt, build_system_prompt
+from server.agents.prompts import build_system_prompt
 from server.config import constants
 
 
@@ -41,7 +41,7 @@ class TestNoContextFilesAppended:
         _write(tmp_path, "zenith.md", "plan instructions should not be read")
         _write(tmp_path, "CLAUDE.md", "claude instructions")
 
-        prompt = build_plan_system_prompt(workspace_root=str(tmp_path))
+        prompt = build_system_prompt(workspace_root=str(tmp_path), mode="plan")
 
         assert "<project_context>" not in prompt
         assert "plan instructions should not be read" not in prompt

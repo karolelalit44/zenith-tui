@@ -22,6 +22,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from typing import Literal
 
 from server.config.constants import (
     CREWMATE_MODE,
@@ -43,11 +44,6 @@ from .task_envelope import AgentTask
 
 logger = logging.getLogger(__name__)
 
-# Raw child events the parent transcript may see. SUCCESS/ERROR are
-# intercepted by the runner so the TUI never finalizes mid-crewmate. THINKING is
-# deliberately NOT forwarded: per-turn reasoning re-rendered in the parent
-# produced walls of near-identical blocks (2026-08-26 incident); the captain
-# timeline already summarizes activity.
 FORWARDABLE_KINDS = frozenset(
     {
         EventKind.MESSAGE,
@@ -60,8 +56,6 @@ FORWARDABLE_KINDS = frozenset(
 MESSAGE_FORWARD_MAX_CHARS = 2_000
 ACTIVITY_MAX_CHARS = 200
 
-# Read tools plus the dynamic-escalation discovery pair: a crewmate may ask for
-# another schema, but never gain a mutation tool through it.
 
 _CREWMATE_ALLOWED_TOOLS = (
     frozenset(READ_ONLY_TOOLS)
@@ -116,13 +110,7 @@ class CrewmateRun:
     iterations: int = 0
     tool_calls: int = 0
     elapsed_ms: int = 0
-    # Set when the mission was cut off at the tool-call ceiling before the
-    # crewmate produced a report. Distinguishes "the model chose to stop" from
-    # "the harness stopped it", which the parent needs in order to read the
-    # outcome truthfully.
     budget_exhausted: bool = False
-    # Raw tool observations gathered before the cut, kept so a truncated mission
-    # can still hand the parent something real rather than a fabricated finding.
     observations: list[str] = field(default_factory=list)
 
 
@@ -321,10 +309,6 @@ async def run_crewmate(
             if kind == EventKind.ERROR:
                 run.last_error = str(event.data.get("message") or "unknown crewmate error")
                 continue
-            # Enforce the documented forwarding contract: only FORWARDABLE_KINDS
-            # cross the parent boundary. THINKING in particular is deliberately
-            # dropped (2026-08-26 incident) — per-turn reasoning re-rendered in
-            # the parent produced walls of near-identical blocks.
             if kind not in FORWARDABLE_KINDS:
                 continue
             if kind == EventKind.MESSAGE:
@@ -347,9 +331,6 @@ async def run_crewmate(
                     )
                 yield event
                 if run.tool_calls >= CREWMATE_TOOL_CALL_LIMIT and not run.response_text.strip():
-                    # Stop the child loop and let assemble_result report the
-                    # truncation. Synthesising a completed report here would
-                    # hand the parent a finding the crewmate never made.
                     run.budget_exhausted = True
                     run.last_error = _budget_note()
                     return
@@ -366,7 +347,7 @@ def assemble_result(
     definition: AgentDefinition,
     run: CrewmateRun,
     *,
-    status: str = "completed",
+    status: Literal["completed", "failed", "timed_out", "cancelled", "cached"] = "completed",
     error: str | None = None,
 ) -> AgentResult:
     """Build an ``AgentResult`` from the crewmate's final fenced JSON block.
@@ -392,10 +373,6 @@ def assemble_result(
         if isinstance(data, dict):
             parsed = data
     if run.budget_exhausted:
-        # Truncated mission. The observations below are real — they came from
-        # tool calls this run actually made — but nothing here was verified, and
-        # the crewmate never reached a conclusion, so the result is a failure
-        # carrying unverified evidence rather than a completed report.
         note = error or run.last_error or "Crewmate was stopped before reporting."
         result = AgentResult(
             task_id=task.task_id,

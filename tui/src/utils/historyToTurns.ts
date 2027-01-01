@@ -4,15 +4,6 @@ import { mapRawEvent } from '../services/transport/rawEventMapper';
 import type { FileAttachment, ScenarioEvent, ScenarioMode } from '../types/scenario';
 import { pairToolEvents } from './pairToolEvents';
 
-/**
- * Converts backend session-history messages (chronological) into conversation
- * turns for the TUI, pairing each assistant message with the most recent user
- * turn that has not yet received a response.
- *
- * Handles non-alternating history (e.g. `user, user, assistant, assistant`)
- * without dropping or overwriting messages: events are always appended, never
- * replaced, and persisted events are preserved via the shared raw-event mapper.
- */
 export function convertHistoryToTurns(
   messages: Record<string, unknown>[],
   defaultMode: ScenarioMode,
@@ -76,9 +67,6 @@ function createTurnFromUserMessage(msg: Record<string, unknown>, defaultMode: Sc
 
 function buildEventsFromAssistantMessage(msg: Record<string, unknown>): ScenarioEvent[] {
   const rawEvents = Array.isArray(msg.events) ? (msg.events as Record<string, unknown>[]) : [];
-  // Streaming partials are transient render state, never durable content: the
-  // final non-partial MESSAGE event carries the full text. Replaying the
-  // persisted partial chunks would duplicate every assistant message block.
   const hasCompletedThinking = rawEvents.some(
     (ev) => ev && typeof ev === 'object' && ev.kind === 'thinking' && !(ev.data as Record<string, unknown>)?.partial,
   );
@@ -91,10 +79,6 @@ function buildEventsFromAssistantMessage(msg: Record<string, unknown>): Scenario
     )
     .map((ev) => mapRawEvent(String(ev.kind), (ev.data as Record<string, unknown>) || {}, String(ev.id)));
 
-  // Persisted tool_call/tool_result pairs are folded into single tool_step
-  // events here (same contract as the live reducer) so restored scrollback
-  // renders ONE coherent execution row per tool instead of a duplicate
-  // pending-style arrow row plus a separate result row.
   const paired = pairToolEvents(events);
 
   const hasMessage = paired.some(

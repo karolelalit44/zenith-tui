@@ -55,71 +55,7 @@ class GitOps:
         except subprocess.TimeoutExpired:
             return (-1, "", f"git command timed out after {timeout}s")
 
-    def status(self) -> dict:
-        code, stdout, stderr = self._run("status", "--porcelain")
-        if code != 0:
-            return {"error": stderr, "is_git_repo": False}
-        branch_code, branch_out, _ = self._run("branch", "--show-current")
-        branch = branch_out.strip() if branch_code == 0 else "unknown"
-        modified: list[str] = []
-        staged: list[str] = []
-        untracked: list[str] = []
-        for line in stdout.strip().split("\n"):
-            if not line:
-                continue
-            status_code = line[:2]
-            file_path = line[3:]
-            if status_code[0] in "MADRC":
-                staged.append(file_path)
-            elif status_code[1] in "MADRC":
-                modified.append(file_path)
-            elif status_code == "??":
-                untracked.append(file_path)
-        return {
-            "branch": branch,
-            "modified": modified,
-            "staged": staged,
-            "untracked": untracked,
-            "clean": len(modified) == 0 and len(staged) == 0 and (len(untracked) == 0),
-            "is_git_repo": True,
-        }
-
-    def commit(self, message: str, files: list[str] | None = None) -> dict:
-        if files:
-            for f in files:
-                add_code, _, add_err = self._run("add", "--", f)
-                if add_code != 0:
-                    return {"success": False, "error": f"Failed to stage {f}: {add_err}"}
-        else:
-            add_code, _, add_err = self._run("add", "-A")
-            if add_code != 0:
-                return {"success": False, "error": f"Failed to stage: {add_err}"}
-        code, stdout, stderr = self._run("commit", "-m", message)
-        if code != 0:
-            if "nothing to commit" in stderr or "nothing to commit" in stdout:
-                return {"success": False, "error": "Nothing to commit"}
-            return {"success": False, "error": stderr}
-        hash_code, hash_out, _ = self._run("rev-parse", "HEAD")
-        return {
-            "success": True,
-            "hash": hash_out.strip() if hash_code == 0 else "unknown",
-            "message": message,
-        }
-
-    def diff(self, file_path: str | None = None) -> str:
-        args = ["diff"]
-        if file_path:
-            args.extend(["--", file_path])
-        code, stdout, stderr = self._run(*args)
-        return stdout if code == 0 else stderr
-
     def diff_path(self, file_path: str) -> str:
-        """Unified diff for a working-tree path, including untracked files.
-
-        Untracked files are registered with intent-to-add (``git add -N``) so
-        ``git diff`` reports their full contents as additions without staging
-        anything. Returns an empty string when no diff is available.
-        """
         if not self.is_git_repo():
             return ""
         code, stdout, _ = self._run("diff", "--", file_path)
@@ -139,28 +75,3 @@ class GitOps:
         diff_code, diff_out, _ = self._run("diff", "--", file_path)
         return diff_out if diff_code == 0 else ""
 
-    def diff_staged(self) -> str:
-        code, stdout, stderr = self._run("diff", "--cached")
-        return stdout if code == 0 else stderr
-
-    def log(self, count: int = 10) -> list[dict]:
-        code, stdout, _stderr = self._run(
-            "log", f"--max-count={count}", "--pretty=format:%H|%s|%an|%ai"
-        )
-        if code != 0:
-            return []
-        commits = []
-        for line in stdout.strip().split("\n"):
-            if not line:
-                continue
-            parts = line.split("|", 3)
-            if len(parts) >= 4:
-                commits.append(
-                    {
-                        "hash": parts[0][:8],
-                        "message": parts[1],
-                        "author": parts[2],
-                        "date": parts[3],
-                    }
-                )
-        return commits

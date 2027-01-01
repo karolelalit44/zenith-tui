@@ -13,7 +13,6 @@ export interface DiffLine {
   content: string;
 }
 
-/** Split code into whitespace-delimited tokens (whitespace preserved). */
 function tokenize(line: string): string[] {
   return line.match(/\S+|\s+/g) ?? [];
 }
@@ -97,7 +96,6 @@ function contentNodes(
   return nodes;
 }
 
-/** Render line gutter matching Claude Code / Gemini CLI standards. */
 function renderGutter(
   line: DiffLine,
   theme: Theme,
@@ -109,7 +107,6 @@ function renderGutter(
   const width = GUTTER_NUM_WIDTH;
 
   if (!isUnifiedDiff) {
-    // Plain code format for untracked / newly written files
     const numStr = (line.newLineNumber !== undefined ? String(line.newLineNumber) : '').padStart(width);
     return (
       <Box flexDirection="row" marginRight={1} flexShrink={0}>
@@ -119,7 +116,6 @@ function renderGutter(
     );
   }
 
-  // Native Git Diff format for tracked file patches
   const numColor = isAdd
     ? theme.colors.status.success
     : isDelete
@@ -150,12 +146,6 @@ function renderGutter(
   );
 }
 
-/** Build a compact hunk-only unified diff string from before/after content.
- *
- * Used as a frontend fallback when a file_edit event carries no server-recorded
- * diff (e.g. legacy replay). Line numbers are hunk-local since the full file is
- * unavailable at render time.
- */
 export function buildUnifiedDiff(oldContent: string, newContent: string): string {
   const split = (text: string) => {
     const lines = text.replace(/\r\n/g, '\n').split('\n');
@@ -201,7 +191,6 @@ export function buildUnifiedDiff(oldContent: string, newContent: string): string
   return [header, ...body, ''].join('\n');
 }
 
-/** `b/src/a.ts` and `a/src/a.ts` both name the same file; show one spelling. */
 function stripDiffPrefix(name: string): string | undefined {
   const trimmed = name.trim();
   if (!trimmed || trimmed === '/dev/null') return undefined;
@@ -224,10 +213,6 @@ export function parseDiffOrContent(
 
   let curOld = 1;
   let curNew = 1;
-  // A multi-file patch arrives as one text blob, so a file header is the only
-  // thing that separates one file's changes from the next. Rendering them all
-  // as an anonymous continuation made a three-file patch look like one file,
-  // with line numbers silently restarting mid-render for no visible reason.
   let currentFile: string | undefined;
   let marked = false;
   let omitted = 0;
@@ -251,9 +236,6 @@ export function parseDiffOrContent(
         const m = line.match(/^\+\+\+ (.+)$/);
         const name = m ? stripDiffPrefix(m[1]) : undefined;
         if (name) currentFile = name;
-        // A git diff names each file twice: once on the "diff --git" line and
-        // again on the "+++" line. Emitting a marker for both would double every
-        // section header, so a file is marked only on its first appearance.
         if (!stopped && currentFile && !marked) {
           result.push({ type: 'file', content: currentFile });
           marked = true;
@@ -270,9 +252,6 @@ export function parseDiffOrContent(
           curOld = parseInt(match[1], 10);
           curNew = parseInt(match[2], 10);
         }
-        // The hunk header itself is dropped: the coloured rows and the gutter
-        // already carry the position. The per-file marker above is what makes a
-        // multi-file patch legible.
       } else if (line.startsWith('+')) {
         result.push({
           type: 'add',
@@ -296,7 +275,6 @@ export function parseDiffOrContent(
       }
     } else {
       if (stopped) continue;
-      // Raw content for newly written files (Git Diff Addition View)
       result.push({
         type: 'add',
         newLineNumber: curNew++,
@@ -365,13 +343,10 @@ function renderLine(
   isUnifiedDiff: boolean,
 ): React.ReactNode {
   if (line.type === 'hunk') {
-    // Hide @@ -14,15 +12,12 @@ hunk headers; colored diff and line numbers display changes cleanly
     return null;
   }
 
   if (line.type === 'file') {
-    // Per-file section marker. Without it a multi-file apply_patch renders as
-    // one anonymous block and the user cannot tell where one file's changes end.
     return (
       <Box key={`file_${index}`} width="100%">
         <Text color={theme.colors.border.muted} bold wrap="truncate-end">
@@ -384,8 +359,6 @@ function renderLine(
   const isAdd = line.type === 'add';
   const isDelete = line.type === 'delete';
 
-  // In Git Diff mode, added/deleted lines get row background fills.
-  // In Plain Code mode (new file creation), lines get standard code background without patch fills.
   const rowBackground = isUnifiedDiff
     ? isAdd
       ? theme.colors.diff.addBg
@@ -434,9 +407,6 @@ function renderLine(
 export const FileDiffBlock: React.FC<FileDiffBlockProps> = React.memo(
   ({ diffOrContent, maxLines = 30, language, title, expanded = false }) => {
     const { theme } = useTheme();
-    // An expanded block has no ceiling, which is the only way to actually see a
-    // large refactor: the capped view is a summary, and a summary that does not
-    // admit it is a summary is worse than no summary.
     const { lines, isUnifiedDiff, truncated } = parseDiffOrContent(
       diffOrContent,
       expanded ? Number.POSITIVE_INFINITY : maxLines,
@@ -469,7 +439,7 @@ export const FileDiffBlock: React.FC<FileDiffBlockProps> = React.memo(
 
     return (
       <Box flexDirection="column" width="100%" marginTop={0} marginBottom={1}>
-        {/* Unified Diff & File View Container with top and bottom padding */}
+        {}
         <Box flexDirection="column" width="100%" paddingY={1} backgroundColor={containerBg}>
           {lines.map((line, index) => renderLine(line, index, theme, effectiveLang, maskFor, hasBoth, isUnifiedDiff))}
           {truncated > 0 ? (

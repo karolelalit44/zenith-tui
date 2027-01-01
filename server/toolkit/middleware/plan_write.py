@@ -11,7 +11,6 @@ PLAN_WRITABLE_FILES = ("plan.md", "todo.md")
 
 
 def is_plan_write_allowed(workspace_root: str, path: str) -> bool:
-    """Plan mode may only write plan.md or todo.md in the workspace root."""
     if not path:
         return False
     try:
@@ -25,12 +24,6 @@ def is_plan_write_allowed(workspace_root: str, path: str) -> bool:
 
 
 class PlanWriteGuard(ToolMiddleware):
-    """Runtime enforcement of the plan-mode write boundary.
-
-    In plan mode, file_write/file_edit may only target plan.md or todo.md in the
-    workspace root. Everything else (source files, config, delete, bash) stays
-    outside the plan-mode tool surface, enforced here regardless of the prompt.
-    """
 
     _WRITE_TOOLS = ("file_write", "file_edit", "apply_patch")
 

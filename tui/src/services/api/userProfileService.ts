@@ -1,21 +1,6 @@
 import { appConfig } from '../../config/appConfig';
 import { resolveWorkspaceRoot } from '../../utils/workspacePath';
 
-/**
- * User profile access — server-owned since the database removal.
- *
- * The canonical profile lives in `<ZENITH_HOME>/user_profile.json` and is
- * owned by the backend. The TUI reads it through `GET /profile` (masked)
- * and writes preference changes through `PUT /profile/preferences`.
- * A synchronous in-memory cache keeps the render-path API unchanged.
- *
- * Hydration retries with a fixed delay until the backend answers (or the
- * attempt cap is hit), so a backend that starts after the TUI still wins
- * eventual consistency. Settings changed locally but not yet confirmed
- * persisted (`pendingSettingKeys`) are never overwritten by a late
- * hydration response — the debounced save re-persists them instead.
- */
-
 interface UserProviderSection {
   activeProvider: string;
   activeModel: string;
@@ -24,7 +9,7 @@ interface UserProviderSection {
 interface UserSettingsSection {
   theme: string;
   thinkingCollapsed: boolean;
-  /** Calm mode (/clam): when true, model thinking output is hidden entirely. */
+
   calmMode: boolean;
   defaultMode: 'build' | 'plan';
 }
@@ -100,8 +85,6 @@ function applyServerPayload(payload: Record<string, unknown>): void {
   };
   profileCache = next;
   hydrated = true;
-  // Notify each listener exactly once per payload; listeners registered
-  // during dispatch run on the next hydration.
   for (const cb of hydrationListeners.splice(0)) cb(next);
 }
 
@@ -113,8 +96,6 @@ async function hydrateFromServer(): Promise<void> {
     if (!resp.ok) throw new Error(`profile fetch failed: HTTP ${resp.status}`);
     applyServerPayload((await resp.json()) as Record<string, unknown>);
   } catch {
-    // Backend not reachable yet — retry with a bounded schedule so a
-    // late-starting backend still hydrates the profile eventually.
     if (hydrateAttempts >= HYDRATE_MAX_ATTEMPTS) return;
     hydrateAttempts += 1;
     if (hydrateTimer) clearTimeout(hydrateTimer);
@@ -138,13 +119,10 @@ function scheduleRemoteSave(settingKeys: string[]): void {
           for (const key of settingKeys) pendingSettingKeys.delete(key);
         }
       })
-      .catch(() => {
-        // Keys stay pending: hydration must keep respecting local values.
-      });
+      .catch(() => {});
   }, 500);
 }
 
-/** Kick off hydration once the backend is expected to be reachable. */
 export const initUserProfileSync = (): void => {
   void hydrateFromServer();
 };
@@ -156,7 +134,6 @@ export const onProfileHydrated = (cb: (p: UserProfile) => void): void => {
 
 export const loadUserProfile = (): UserProfile => profileCache;
 
-/** Deep-partial update shape: sections merge over the current profile. */
 export interface UserProfileUpdates {
   provider?: Partial<UserProviderSection>;
   settings?: Partial<UserSettingsSection>;

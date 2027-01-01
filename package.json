@@ -5,6 +5,7 @@
   "packageManager": "npm@10.0.0",
   "workspaces": ["tui", "server"],
   "scripts": {
+    "zenith": "node scripts/start_zenith.js",
     "dev:backend": "npm run start --workspace server",
     "dev:frontend": "npm run dev --workspace tui",
     "run": "npm run dev:backend & npm run dev:frontend",

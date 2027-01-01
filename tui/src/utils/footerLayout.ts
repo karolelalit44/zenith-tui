@@ -13,11 +13,11 @@ export interface FooterLayoutInput {
   providerName: string;
   dir: string;
   branch: string;
-  /** Cumulative run/API token usage (telemetry). */
+
   runTokens?: number;
-  /** Composed-context occupancy percent (0–100). Omitted → no context segment renders. */
+
   contextPercent?: number;
-  /** Whether Calm Mode is active. */
+
   calmMode?: boolean;
 }
 
@@ -33,7 +33,6 @@ export interface FooterLayoutOutput {
   tokenUsage: string;
 }
 
-/** Compact cumulative run/API token telemetry (e.g. 12.4K, 1.2M, 420). */
 export function formatRunTokens(count: number): string {
   if (count <= 0) return '0';
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
@@ -50,9 +49,6 @@ export function computeFooterLayout(input: FooterLayoutInput): FooterLayoutOutpu
   const gaugePercent =
     typeof input.contextPercent === 'number' ? Math.max(0, Math.min(100, input.contextPercent)) : null;
 
-  // Token telemetry uses bare figures with no `tok`/`ctx` labels: run usage is
-  // shown when runTokens is a defined number (even 0), while context occupancy
-  // remains independent of that counter.
   const runCount = typeof input.runTokens === 'number' ? input.runTokens : 0;
   const hasRunUsage = typeof input.runTokens === 'number';
   const tokenStr = hasRunUsage ? formatRunTokens(runCount) : '';
@@ -80,11 +76,6 @@ export function computeFooterLayout(input: FooterLayoutInput): FooterLayoutOutpu
     calmLabel = '';
   }
 
-  // Model chip gets first claim on the remaining width and truncates from the
-  // middle so the unique tail (e.g. "-550b-a55b") is never silently dropped.
-  // Clamped to `available` as well: `minChipWidth` is a legibility floor, not a
-  // licence to overrun the terminal — below ~14 columns the floor exceeds the
-  // whole budget and the footer would overflow its own width.
   const chipBudget = Math.min(
     input.chip.length,
     Math.min(available, Math.max(minChipWidth, Math.floor(available * 0.35))),

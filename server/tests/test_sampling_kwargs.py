@@ -1,3 +1,8 @@
+from types import SimpleNamespace
+
+import openai
+import pytest
+
 from server.providers.llm_provider import LLMProvider, _get_model_config
 
 
@@ -87,6 +92,40 @@ def test_model_without_temperature_support_omits_temperature(monkeypatch):
     assert kwargs["max_tokens"] == provider.max_tokens
 
 
+def test_local_llm_defaults_to_low_reasoning_via_chat_template_kwargs(monkeypatch):
+    monkeypatch.setattr(
+        "server.providers.llm_provider._get_catalog",
+        lambda: _catalog_with({"function_calling": True}),
+    )
+    provider = LLMProvider(
+        name="local_llm",
+        model="oss-20b-Q8_0.gguf",
+        base_url="http://127.0.0.1:8080/v1",
+    )
+    kwargs = provider._build_completion_kwargs([{"role": "user", "content": "hi"}])
+    assert kwargs["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert "reasoning_effort" not in kwargs
+    assert kwargs["temperature"] == 0.3
+    assert kwargs["top_p"] == 0.95
+    assert kwargs["seed"] == 1234
+
+
+def test_local_llm_honors_explicit_reasoning_effort(monkeypatch):
+    monkeypatch.setattr(
+        "server.providers.llm_provider._get_catalog",
+        lambda: _catalog_with({"function_calling": True}),
+    )
+    provider = LLMProvider(
+        name="local_llm",
+        model="oss-20b-Q8_0.gguf",
+        base_url="http://127.0.0.1:8080/v1",
+        reasoning_effort="medium",
+    )
+    kwargs = provider._build_completion_kwargs([{"role": "user", "content": "hi"}])
+    assert kwargs["chat_template_kwargs"] == {"reasoning_effort": "medium"}
+    assert "reasoning_effort" not in kwargs
+
+
 def test_capability_controls_streaming_kwargs(monkeypatch):
     monkeypatch.setattr(
         "server.providers.llm_provider._get_catalog",
@@ -108,3 +147,63 @@ def test_get_model_config_reads_capability(monkeypatch):
     )
     cfg = _get_model_config("google", "gemini-3.5-flash-lite")
     assert cfg["supports_temperature"] is False
+
+
+@pytest.mark.asyncio
+async def test_native_local_complete_and_stream_keep_sampling_defaults(monkeypatch):
+    captured: dict[str, list[dict]] = {"complete": [], "stream": []}
+
+    class _Completions:
+        async def create(self, **kwargs):
+            if kwargs.get("stream"):
+                captured["stream"].append(kwargs)
+
+                async def gen():
+                    yield SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(
+                                    content="ok",
+                                    reasoning_content=None,
+                                    tool_calls=None,
+                                ),
+                                finish_reason="stop",
+                            )
+                        ],
+                        usage=None,
+                    )
+
+                return gen()
+            captured["complete"].append(kwargs)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="ok", tool_calls=None),
+                        finish_reason="stop",
+                    )
+                ],
+                usage=None,
+            )
+
+    class _Client:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=_Completions())
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **_kwargs: _Client())
+    provider = LLMProvider(
+        name="local_llm",
+        model="oss-20b-Q8_0.gguf",
+        base_url="http://127.0.0.1:8080/v1",
+    )
+
+    assert await provider.complete([{"role": "user", "content": "hi"}]) == "ok"
+    chunks = [
+        text
+        async for text, _reasoning in provider._stream_impl_openai_compatible(
+            [{"role": "user", "content": "hi"}]
+        )
+    ]
+    assert "".join(chunks) == "ok"
+    for request in captured["complete"] + captured["stream"]:
+        assert request["top_p"] == 0.95
+        assert request["seed"] == 1234

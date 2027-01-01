@@ -217,6 +217,7 @@ class TestIsolationAndPersistence:
         children = [s for s in await session_repo.list_all() if s.parent_session_id == parent.id]
         assert len(children) == 1
         assert children[0].title.startswith("crewmate-")
+        assert children[0].run_status.value == "idle"
 
     @pytest.mark.asyncio
     async def test_child_message_persisted_and_parent_counters_updated(

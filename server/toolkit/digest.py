@@ -7,11 +7,6 @@ from server.toolkit.base import ToolResult
 
 
 def format_tool_digest(tool_name: str, tool_params: dict[str, Any], result: ToolResult) -> str:
-    """Generate a compact 1-line structured digest for an executed tool result.
-
-    Preserves critical facts (paths, counts, line ranges, exit codes, errors)
-    while discarding multi-kilobyte raw outputs.
-    """
     if not result.success:
         err = (result.error or "Operation failed").strip().replace("\n", " ")
         if len(err) > 180:

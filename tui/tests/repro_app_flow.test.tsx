@@ -1,8 +1,10 @@
 import { render } from 'ink-testing-library';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { App } from '../src/App';
+import { AnimationProvider } from '../src/context/AnimationContext';
 import { startupService } from '../src/services/api/StartupService';
 import { wsClient } from '../src/services/transport/WebSocketClient';
+import { ThemeProvider } from '../src/theme/ThemeContext';
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -24,6 +26,9 @@ interface Pending {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
 }
+
+let holdPromptStream = false;
+let latestWs: MockWs | null = null;
 
 class MockWs {
   static readonly CONNECTING = 0;
@@ -47,6 +52,10 @@ class MockWs {
     this.onclose?.();
   }
 
+  emitEvent(kind: string, data: Record<string, unknown>, id: string) {
+    this.sendJson({ jsonrpc: '2.0', method: 'event', params: { kind, id, data } });
+  }
+
   private sendJson(obj: unknown) {
     this.onmessage?.({ data: JSON.stringify(obj) } as MessageEvent);
   }
@@ -58,9 +67,13 @@ class MockWs {
       this.sendJson({ jsonrpc: '2.0', id, result: { id: 'sess_1', title: 't' } });
       return;
     }
+    if (method === 'session.list' || method === 'session.list_all') {
+      this.sendJson({ jsonrpc: '2.0', id, result: [] });
+      return;
+    }
     if (method === 'prompt.send') {
       this.sendJson({ jsonrpc: '2.0', id, result: { session_id: 'sess_1', status: 'ok' } });
-      if (!this.streamed) {
+      if (!holdPromptStream && !this.streamed) {
         this.streamed = true;
         this.stream();
       }
@@ -74,17 +87,14 @@ class MockWs {
   }
 
   private stream() {
-    const evt = (kind: string, data: Record<string, unknown>, id: string) =>
-      this.sendJson({ jsonrpc: '2.0', method: 'event', params: { kind, id, data } });
-
-    evt('tool_call', { tool: 'glob', params: { pattern: '**/todo.md' } }, 'evt_1');
-    evt(
-      'tool_result',
-      { tool: 'glob', success: true, output: 'todo.md', error: '', metadata: {} },
-      'evt_2',
+    this.emitEvent('tool_call', { tool: 'glob', params: { pattern: '**/todo.md' } }, 'evt_1');
+    this.emitEvent('tool_result', { tool: 'glob', success: true, output: 'todo.md', error: '', metadata: {} }, 'evt_2');
+    this.emitEvent(
+      'message',
+      { text: 'Would you like me to update the todo.md to address these gaps?', partial: false },
+      'evt_3',
     );
-    evt('message', { text: 'Would you like me to update the todo.md to address these gaps?', partial: false }, 'evt_3');
-    evt(
+    this.emitEvent(
       'success',
       {
         message: 'Request processed successfully',
@@ -104,6 +114,7 @@ class MockWs {
   }
 
   constructor(_url: string) {
+    latestWs = this;
     setTimeout(() => {
       this.readyState = 1;
       this.onopen?.();
@@ -132,6 +143,8 @@ function mockBackendReady() {
 }
 
 afterEach(() => {
+  holdPromptStream = false;
+  latestWs = null;
   while (cleanups.length > 0) {
     cleanups.pop()?.();
   }
@@ -141,7 +154,13 @@ afterEach(() => {
 });
 
 function mountApp() {
-  const result = render(<App />);
+  const result = render(
+    <ThemeProvider>
+      <AnimationProvider>
+        <App />
+      </AnimationProvider>
+    </ThemeProvider>,
+  );
   cleanups.push(result.unmount);
   return result;
 }
@@ -169,5 +188,71 @@ test('completed static response shows token usage + duration status row', async 
   console.log(`FLOW_CF60E0DB_FINAL>>>\n${frame}\n<<<FLOW_CF60E0DB_FINAL`);
   expect(hasTokens).toBeTruthy();
   expect(frame).toContain('17.0k tokens');
+  unmount();
+});
+
+test('shows live loading state immediately on submit and streams mid-turn events before completion', async () => {
+  holdPromptStream = true;
+  mockBackendReady();
+  const { lastFrame, stdin, unmount } = mountApp();
+
+  await waitForFrame(lastFrame, (f) => f.includes('❯'));
+  await wait(80);
+
+  stdin.write('Inspect the routing layer');
+  await waitForFrame(lastFrame, (f) => f.includes('Inspect the routing layer'));
+  stdin.write('\r');
+
+  // 1. Immediately after submit (before any backend events arrive), loading bar must be visible and pulsing
+  const initialLoading = await waitForFrame(
+    lastFrame,
+    (f) => f.includes('Working') && f.includes('Esc to cancel') && /[❂⨳]/.test(f),
+    3_000,
+  );
+  expect(initialLoading).toContain('Working');
+  expect(initialLoading).toContain('Esc to cancel');
+  expect(initialLoading).toMatch(/[❂⨳]/);
+
+  // 2. Mid-turn streamed events (tool step + partial message) must render live while loading state stays visible
+  latestWs?.emitEvent('tool_call', { tool: 'glob', params: { pattern: 'src/**/*.ts' } }, 'evt_live_1');
+  latestWs?.emitEvent(
+    'tool_result',
+    { tool: 'glob', success: true, output: 'src/App.tsx', error: '', metadata: {} },
+    'evt_live_2',
+  );
+  latestWs?.emitEvent('message', { text: 'Checking routes now...', partial: true }, 'evt_live_3');
+
+  const midTurn = await waitForFrame(
+    lastFrame,
+    (f) => f.includes('Checking routes now...') && f.includes('Glob') && f.includes('Esc to cancel'),
+    3_000,
+  );
+  expect(midTurn).toContain('Glob');
+  expect(midTurn).toContain('Checking routes now...');
+  expect(midTurn).toContain('Working');
+  expect(midTurn).toContain('Esc to cancel');
+
+  // 3. Completing the turn replaces live loading state with static completion metrics
+  latestWs?.emitEvent('message', { text: 'Checking routes now... Done.', partial: false }, 'evt_live_3');
+  latestWs?.emitEvent(
+    'success',
+    {
+      message: 'Request processed successfully',
+      iterations: 2,
+      tokenInfo: { used: 4200, remaining: 123800, total: 128000, percent: 0.033, estimated: false },
+      elapsedMs: 3100,
+    },
+    'evt_live_4',
+  );
+
+  const completed = await waitForFrame(
+    lastFrame,
+    (f) => f.includes('4.2k tokens') && !f.includes('Esc to cancel'),
+    5_000,
+  );
+  expect(completed).toContain('●');
+  expect(completed).toContain('4.2k tokens');
+  expect(completed).not.toContain('Working');
+  expect(completed).not.toContain('Esc to cancel');
   unmount();
 });

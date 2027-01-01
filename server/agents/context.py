@@ -25,6 +25,8 @@ from server.domain.message import Message
 from server.providers.token_counter import TokenCounter
 from server.storage import load_catalog
 
+from .context_slots import ContextSlot, ContextSlotDiff, ContextSlotRegistry
+
 logger = logging.getLogger(__name__)
 
 _E2E_INSTRUMENT = bool(os.environ.get("ZENITH_E2E_INSTRUMENT", ""))
@@ -72,11 +74,6 @@ def _lookup_model_context_window(model: str) -> int | None:
     except Exception:
         pass
     return None
-
-
-def _get_model_context_window(model: str, fallback: int = DEFAULT_CONTEXT_WINDOW) -> int:
-    val = _lookup_model_context_window(model)
-    return fallback if val is None else val
 
 
 def _adaptive_reserve(model: str, context_window: int) -> int:
@@ -134,11 +131,22 @@ class ContextManager:
         self.token_counter = TokenCounter()
         self._aux_tokens = 0
         self._last_t0_len = 0
+        self._last_context_prefix_len = 0
         self._window_estimated = False
+        self._context_slots = ContextSlotRegistry()
         self._repo_map_cache: str | None = None
         self._repo_map_instance = None
         self._repo_map_rendered_at: float | None = None
         self._repo_map_newest_mtime: float = 0.0
+
+    def get_context_slot(self, scope: str, name: str) -> ContextSlot | None:
+        return self._context_slots.get_slot(scope, name)
+
+    def get_context_slot_diff(self, scope: str) -> ContextSlotDiff:
+        return self._context_slots.get_diff(scope)
+
+    def clear_context_slots(self, scope: str) -> None:
+        self._context_slots.clear_scope(scope)
 
     def set_aux_tokens(self, tokens: int) -> None:
         self._aux_tokens = max(0, int(tokens))
@@ -148,13 +156,36 @@ class ContextManager:
         """True when the active model's window is unknown and a fallback is used."""
         return self._window_estimated
 
-    def _resolve_context_window(self, model: str) -> int:
+    def resolve_context_window(self, model: str) -> int:
+        """Resolve provider/runtime context capacity before catalog fallback."""
+        active_provider = str(getattr(self.config, "active_provider", "") or "")
+        provider_config = (
+            getattr(self.config, "providers", {}).get(active_provider)
+            if getattr(self.config, "providers", None)
+            else None
+        )
+        if active_provider in {"local_llm", "openai_compatible"} and provider_config is not None:
+            base_url = str(getattr(provider_config, "base_url", "") or "")
+            if base_url:
+                try:
+                    from server.providers.runtime_context import get_runtime_context_window
+
+                    runtime_context = get_runtime_context_window(base_url, model)
+                except Exception:
+                    runtime_context = None
+                if runtime_context is not None:
+                    self._window_estimated = False
+                    return min(runtime_context, self.config.max_context_tokens)
+
         from_catalog = _lookup_model_context_window(model)
         if from_catalog is None:
             self._window_estimated = True
             return min(DEFAULT_CONTEXT_WINDOW, self.config.max_context_tokens)
         self._window_estimated = False
         return min(from_catalog, self.config.max_context_tokens)
+
+    def _resolve_context_window(self, model: str) -> int:
+        return self.resolve_context_window(model)
 
     def _resolve_repo_map_tokens(self, model: str) -> int:
         explicit = getattr(self.config, "repo_map_tokens", None)
@@ -253,15 +284,20 @@ class ContextManager:
                 used += map_tokens
         else:
             used = 0
+        slot_definitions: list[
+            tuple[str, str, dict[str, Any] | list[dict[str, Any]]]
+        ] = []
+        if use_system_prompt:
+            slot_definitions.append(
+                ("system", "system", {"role": "system", "content": system_prompt})
+            )
         if plan_block:
             plan_tokens = self.token_counter.count(plan_block, model)
             if used + plan_tokens + pbuf <= budget:
-                messages.append(
-                    {
-                        "role": "system",
-                        "content": f"<plan_to_execute>\n{plan_block}\n</plan_to_execute>\n\nYou MUST execute the plan above exactly. Create every file listed, implement every component, and follow the architecture decisions described. The user's latest message is the authoritative intent: if it conflicts with this plan, follow the latest message and say what you changed.",
-                    }
-                )
+                plan_content = f"<plan_to_execute>\n{plan_block}\n</plan_to_execute>\n\nYou MUST execute the plan above exactly. Create every file listed, implement every component, and follow the architecture decisions described. The user's latest message is the authoritative intent: if it conflicts with this plan, follow the latest message and say what you changed."
+                plan_message = {"role": "system", "content": plan_content}
+                slot_definitions.append(("plan", "system", plan_message))
+                messages.append(plan_message)
                 used += plan_tokens
                 logger.info(
                     "Plan block injected into context: %d chars, %d tokens",
@@ -275,9 +311,12 @@ class ContextManager:
         if summary:
             summary_tokens = self.token_counter.count(summary, model)
             if used + summary_tokens + pbuf <= budget:
-                messages.append(
-                    {"role": "system", "content": f"[Previous conversation summary]\n{summary}"}
-                )
+                summary_message = {
+                    "role": "system",
+                    "content": f"[Previous conversation summary]\n{summary}",
+                }
+                slot_definitions.append(("summary", "system", summary_message))
+                messages.append(summary_message)
                 used += summary_tokens + SUMMARY_FRAMING_TOKENS
         history_entries: list[tuple[dict, int, bool]] = []
         last_key: tuple[str, str] | None = None
@@ -339,11 +378,47 @@ class ContextManager:
             messages.append(new_entry)
         else:
             messages[-1] = new_entry
+        if use_system_prompt:
+            repo_map_slot_added = False
+            if repo_map and bool(history):
+                map_content = f"<repo_map>\n{repo_map}\n</repo_map>"
+                repo_map_slot_added = True
+            if repo_map_slot_added:
+                slot_definitions.append(
+                    ("repo_map", "system", {"role": "system", "content": map_content})
+                )
+
+        history_payload: list[dict[str, Any]] = []
+        if retained:
+            history_payload = [
+                copy_entry
+                for copy_entry, _tokens, _owns_tool_calls in retained
+            ]
+            if last_is_user_prompt:
+                history_payload = history_payload[:-1]
+            if history_payload:
+                slot_definitions.append(
+                    ("history", "history", history_payload)
+                )
+        slot_definitions.append(("user", "user", new_entry))
+
+        scope = session_id or "__default"
+        self._context_slots.refresh_slots(scope, slot_definitions)
+        messages = self._context_slots.compose_messages(scope)
+        if use_system_prompt:
+            prefix_names = {"system", "repo_map", "plan", "summary"}
+            self._last_context_prefix_len = sum(
+                1 if isinstance(payload, dict) else len(payload)
+                for name, _role, payload in slot_definitions
+                if name in prefix_names
+            )
+        else:
+            self._last_context_prefix_len = 0
         _instrument(messages, model)
         return messages
 
     def required_prefix_length(self) -> int:
-        return self._last_t0_len
+        return self._last_context_prefix_len
 
     def should_summarize(self, messages: list[dict], model: str) -> bool:
         used = self.usage_tokens(messages, model)

@@ -7,8 +7,8 @@
     "dev": "tsx src/index.tsx",
     "start": "tsx src/index.tsx",
     "build": "tsc",
-    "preview": "node dist/index.js",
-    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "preview": "tsx dist/index.js",
+    "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\"",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "lint": "biome check src/ tests/",
@@ -19,7 +19,6 @@
   "dependencies": {
     "cli-highlight": "^2.1.11",
     "ink": "^6.8.0",
-    "ink-text-input": "^6.0.0",
     "react": "^19.2.7",
     "ws": "^8.21.1"
   },

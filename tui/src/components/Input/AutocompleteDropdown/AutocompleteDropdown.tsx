@@ -3,7 +3,13 @@ import React, { useEffect, useState } from 'react';
 import { useTerminalDimensions } from '../../../hooks/useTerminalDimensions';
 import { commandRegistry } from '../../../services/api/CommandRegistry';
 import { useTheme } from '../../../theme/ThemeContext';
-import type { AutocompleteDropdownProps } from './types';
+
+export interface AutocompleteDropdownProps {
+  input: string;
+  onSelect: (cmd: string) => void;
+  onClose: () => void;
+  onQueryChange?: (query: string) => void;
+}
 
 interface CommandEntry {
   command: string;

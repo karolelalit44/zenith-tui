@@ -8,46 +8,27 @@ import { parseStyledSegments } from '../../../utils/mentionTokens';
 interface UserMessageBlockProps {
   prompt: string;
   model?: string;
-  /**
-   * Short timestamp frozen at turn creation: "HH:MM" (e.g. "12:08").
-   * Used when terminal width < 80 columns.
-   */
+
   timestamp?: string;
-  /**
-   * Long timestamp frozen at turn creation: "HH:MM, DD Mon" (e.g. "12:08, 12 Aug").
-   * Used when terminal width >= 80 columns.
-   */
+
   timestampLong?: string;
 }
 
-/**
- * Renders a user message block with:
- *   - Full terminal-width background highlight bar for the user prompt
- *   - Clean metadata row: model label on far left, timestamp on far right
- *
- * Spacing and sizing:
- *   Uses explicit numeric width (terminal columns - 2) so Ink's <Static>
- *   renderer stretches the background color bar and metadata across the
- *   full screen width cleanly without collapse.
- */
 export const UserMessageBlock: React.FC<UserMessageBlockProps> = React.memo(
   ({ prompt, model, timestamp, timestampLong }) => {
     const { theme } = useTheme();
     const { columns } = useTerminalDimensions();
 
     const termCols = columns || process.stdout.columns || 80;
-    // App container has paddingX={1}, so inner usable width is (termCols - 2).
     const treatedWidth = contentWidth(termCols);
 
-    // Pick frozen timestamp display string
     const displayTime = termCols >= 80 ? (timestampLong ?? timestamp ?? '') : (timestamp ?? '');
 
-    // Resolve model label
     const modelLabel = model ?? '';
 
     return (
       <Box flexDirection="column" width={treatedWidth} marginTop={0} marginBottom={1}>
-        {/* ── Full-width prompt bar with theme background fill ── */}
+        {}
         <Box
           flexDirection="row"
           width={treatedWidth}
@@ -87,7 +68,7 @@ export const UserMessageBlock: React.FC<UserMessageBlockProps> = React.memo(
           </Box>
         </Box>
 
-        {/* ── Metadata row: model on far left, timestamp on far right ── */}
+        {}
         <Box
           flexDirection="row"
           justifyContent="space-between"

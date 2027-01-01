@@ -9,11 +9,10 @@ from .constants import (
 )
 from .loader import create_default_config, load_config
 from .providers import ProviderConfig
-from .settings import DEFAULTS, AppSettings, BootstrapDefaults, ToolConfig
+from .settings import AppSettings, ToolConfig
 
 __all__ = [
     "CONTEXT_SUMMARY_THRESHOLD",
-    "DEFAULTS",
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "HEALTH_PATH",
@@ -21,7 +20,6 @@ __all__ = [
     "PORT_ENV_VAR",
     "WS_PATH",
     "AppSettings",
-    "BootstrapDefaults",
     "ProviderConfig",
     "ToolConfig",
     "create_default_config",

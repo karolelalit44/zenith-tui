@@ -1,12 +1,3 @@
-"""Secure HTTP transport and SSRF firewall for Zenith web tools.
-
-Provides:
-- Pre-flight asynchronous DNS validation against private, loopback, and metadata subnets.
-- Safe redirect validation with per-hop IP verification (preventing DNS rebinding).
-- Quality-weighted content negotiation (Accept: text/markdown > text/html).
-- Dual-profile User-Agent strategy with Cloudflare 403 challenge auto-recovery.
-- Bounded chunk streaming with hard payload ceiling (5MB).
-"""
 
 from __future__ import annotations
 
@@ -22,20 +13,17 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-# Hard security and resource boundaries
-MAX_PAYLOAD_BYTES = 5 * 1024 * 1024  # 5 Megabytes
+MAX_PAYLOAD_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 5
 DEFAULT_CONNECT_TIMEOUT = 10.0
 DEFAULT_READ_TIMEOUT = 25.0
 
-# User-Agent profiles
 BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 )
 HONEST_AGENT_USER_AGENT = "Zenith-Agent/1.0 (Automated Research Engine; +https://github.com/zenith-ai/zenith)"
 
-# Content-negotiated Accept header favoring Markdown documentation
 MARKDOWN_ACCEPT_HEADER = (
     "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1"
 )
@@ -46,28 +34,21 @@ HTML_ACCEPT_HEADER = (
     "text/html;q=1.0, application/xhtml+xml;q=0.9, text/plain;q=0.8, text/markdown;q=0.7, */*;q=0.1"
 )
 
-# Blocked subnets for SSRF protection
 BLOCKED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
-    # IPv4 loopback, unspecified, broadcast
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("0.0.0.0/8"),
     ipaddress.ip_network("255.255.255.255/32"),
-    # RFC 1918 Private subnets
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
-    # RFC 3927 Link-local & Cloud Metadata (AWS, GCP, Azure, DigitalOcean)
     ipaddress.ip_network("169.254.0.0/16"),
-    # Carrier-grade NAT and documentation testnets
     ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("192.0.0.0/24"),
     ipaddress.ip_network("192.0.2.0/24"),
     ipaddress.ip_network("198.51.100.0/24"),
     ipaddress.ip_network("203.0.113.0/24"),
-    # Multicast and reserved
     ipaddress.ip_network("224.0.0.0/4"),
     ipaddress.ip_network("240.0.0.0/4"),
-    # IPv6 loopback, unspecified, link-local, unique-local
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("::/128"),
     ipaddress.ip_network("fe80::/10"),
@@ -76,24 +57,19 @@ BLOCKED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
 
 
 class TransportSecurityError(Exception):
-    """Base exception for transport and SSRF security violations."""
-
+    pass
 
 class SSRFSecurityError(TransportSecurityError):
-    """Raised when an attempt is made to access a loopback, private, or metadata address."""
-
+    pass
 
 class RedirectSecurityError(TransportSecurityError):
-    """Raised when a redirect target violates security rules or exceeds maximum hops."""
-
+    pass
 
 class PayloadTooLargeError(TransportSecurityError):
-    """Raised when a response payload exceeds the maximum byte limit."""
-
+    pass
 
 @dataclass
 class TransportResponse:
-    """Standardized response container for secure web fetches."""
 
     url: str
     status_code: int
@@ -108,7 +84,6 @@ class TransportResponse:
 
 
 def is_ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Return True if the IP address belongs to any blocked subnet."""
     for network in BLOCKED_NETWORKS:
         if ip in network:
             return True
@@ -116,10 +91,6 @@ def is_ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 async def validate_url_target(url: str) -> str:
-    """Validate that the URL uses http/https and does not resolve to restricted networks.
-
-    Returns the normalized URL on success; raises SSRFSecurityError or ValueError on violation.
-    """
     cleaned = (url or "").strip()
     if not cleaned:
         raise ValueError("URL cannot be empty")
@@ -133,10 +104,8 @@ async def validate_url_target(url: str) -> str:
     if not hostname:
         raise ValueError(f"Invalid URL: missing hostname in '{url}'")
 
-    # Clean brackets for IPv6 literals
     raw_host = hostname.strip("[]")
 
-    # 1. Direct IP check if hostname is already a numeric IP literal
     try:
         ip_addr = ipaddress.ip_address(raw_host)
         if is_ip_blocked(ip_addr):
@@ -145,15 +114,12 @@ async def validate_url_target(url: str) -> str:
             )
         return cleaned
     except ValueError:
-        # Hostname is a domain name, proceed to DNS resolution
         pass
 
-    # 2. Block localhost domain variants explicitly
     lower_host = hostname.lower()
     if lower_host == "localhost" or lower_host.endswith(".localhost"):
         raise SSRFSecurityError(f"Access to localhost is blocked: {hostname}")
 
-    # 3. Asynchronous DNS resolution check
     loop = asyncio.get_running_loop()
     try:
         addr_info = await loop.getaddrinfo(
@@ -183,7 +149,6 @@ async def validate_url_target(url: str) -> str:
 
 
 def is_cloudflare_challenge(status_code: int, headers: dict[str, str], body_sample: str) -> bool:
-    """Detect if an HTTP response represents a Cloudflare bot/TLS challenge."""
     if status_code not in (403, 503):
         return False
     lower_headers = {k.lower(): v.lower() for k, v in headers.items()}
@@ -203,19 +168,9 @@ async def secure_fetch(
     max_payload_bytes: int = MAX_PAYLOAD_BYTES,
     user_agent: str | None = None,
 ) -> TransportResponse:
-    """Execute a secure, SSRF-guarded HTTP request with anti-bot challenge fallback.
-
-    Enforces:
-    - Pre-flight DNS & IP validation.
-    - Strict per-hop redirect validation.
-    - Quality-weighted content negotiation.
-    - Cloudflare 403 challenge detection and retry with honest agent identity.
-    - 5MB bounded streaming consumption.
-    """
     initial_url = await validate_url_target(url)
     timeout_val = float(timeout or DEFAULT_READ_TIMEOUT)
 
-    # Determine Accept header based on requested format
     fmt = format.lower().strip()
     if fmt == "markdown":
         accept_header = MARKDOWN_ACCEPT_HEADER
@@ -257,13 +212,11 @@ async def secure_fetch(
         ) as client:
             hops = 0
             while True:
-                # Validate URL before every dispatch (including redirect hops)
                 validated_url = await validate_url_target(current_url)
 
                 req = client.build_request("GET", validated_url)
                 response = await client.send(req, stream=True)
 
-                # Check for redirects
                 if response.status_code in (301, 302, 303, 307, 308):
                     hops += 1
                     if hops > MAX_REDIRECTS:
@@ -279,7 +232,6 @@ async def secure_fetch(
                     await response.aclose()
                     continue
 
-                # Not a redirect: consume response body with strict byte cap
                 content_length = response.headers.get("content-length")
                 if content_length:
                     try:
@@ -308,7 +260,6 @@ async def secure_fetch(
                 content_type_raw = response.headers.get("content-type", "").lower()
                 mime = content_type_raw.split(";")[0].strip()
 
-                # Determine charset
                 charset = "utf-8"
                 if "charset=" in content_type_raw:
                     charset_part = content_type_raw.split("charset=")[-1].split(";")[0].strip()
@@ -336,10 +287,8 @@ async def secure_fetch(
                     metadata={"hops": hops, "user_agent": current_ua},
                 )
 
-    # First attempt with primary User-Agent
     res = await _execute_single_attempt(initial_url, primary_ua)
 
-    # Check if Cloudflare or anti-bot challenge was encountered
     body_sample = res.text[:1000]
     if (
         primary_ua == BROWSER_USER_AGENT

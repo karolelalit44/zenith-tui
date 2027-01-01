@@ -188,10 +188,3 @@ def build_system_prompt(workspace_root: str, mode: str = BUILD_MODE) -> str:
     sections = default_template_sections(mode=mode, workspace_root=workspace_root)
     return "\n\n".join(compose_system_context(sections))
 
-
-def build_plan_system_prompt(workspace_root: str) -> str:
-    return build_system_prompt(workspace_root, mode=PLAN_MODE)
-
-
-BUILD_MODE_INSTRUCTIONS = load_prompt_template(BUILD_MODE)
-PLAN_MODE_INSTRUCTIONS = load_prompt_template(PLAN_MODE)

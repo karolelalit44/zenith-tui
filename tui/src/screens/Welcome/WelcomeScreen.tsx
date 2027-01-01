@@ -1,7 +1,7 @@
 import { Box, Text } from 'ink';
 import React, { useEffect, useState } from 'react';
-import { RoundedBox } from '../../components/ui/RoundedBox';
-import { APP_VERSION } from '../../constants';
+import { RoundedBox } from '../../components/ui/RoundedBox/RoundedBox';
+import { APP_VERSION } from '../../config/appConfig';
 import { useProvider } from '../../hooks/useProvider';
 import { useTerminalDimensions } from '../../hooks/useTerminalDimensions';
 import type { SessionSummary } from '../../services/transport/WebSocketClient';
@@ -132,13 +132,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = React.memo(({ workspa
                 ZENITH
               </Text>
             ) : (
-              <>
-                {LOGO_LINES.map((line, idx) => (
-                  <Text key={line} color={theme.colors.logo[idx]} bold>
-                    {line}
-                  </Text>
-                ))}
-              </>
+              LOGO_LINES.map((line, idx) => (
+                <Text key={line} color={theme.colors.logo[idx]} bold>
+                  {line}
+                </Text>
+              ))
             )}
           </Box>
 

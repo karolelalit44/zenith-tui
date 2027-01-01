@@ -1,14 +1,3 @@
-"""Destructive-command blocking for the shell tools.
-
-Zenith performs **no** permission gating. Nothing is "gated", "approved", or
-assigned a permission tier: the only rule that executes is a hard block on
-destructive commands, enforced by
-:class:`~server.toolkit.middleware.safety.SafetyCheckMiddleware`.
-
-Refusal here is name- and pattern-based, not a sandbox. There is no filesystem
-or network jail behind it — see the "Explicitly Out of Scope" table in
-``ISSUE/RUNTIME_ANALYSIS_ISSUES.md``.
-"""
 
 from __future__ import annotations
 
@@ -20,18 +9,11 @@ from pathlib import Path
 
 @dataclass
 class RiskAssessment:
-    """Verdict for one shell command.
-
-    ``is_destructive`` is the only field any caller reads. It is deliberately
-    the sole verdict: this module models "blocked or not", not a permission
-    level, because nothing downstream acts on a finer distinction.
-    """
 
     is_destructive: bool
     reason: str = ""
 
 
-# ── Destructive commands (always blocked) ───────────────────────────────────
 DESTRUCTIVE_COMMANDS: set[str] = {
     "dd",
     "mkfs",
@@ -85,8 +67,6 @@ DESTRUCTIVE_COMMANDS: set[str] = {
     "alias",
 }
 
-# ── Dangerous command patterns (regex) ──────────────────────────────────────
-# Only truly dangerous patterns — not pipe/chaining detection.
 _DANGEROUS_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r)\b", re.IGNORECASE), "Recursive force delete"),
     (re.compile(r"\bdel\s+/[sfq]\b", re.IGNORECASE), "Windows force delete"),
@@ -105,11 +85,6 @@ _DANGEROUS_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 
 def _extract_first_command(command: str) -> str:
-    """Extract the program name from a pipeline or chain.
-
-    Handles: `cmd1 | cmd2`, `cmd1 && cmd2`, `cmd1 ; cmd2`, `cmd1 || cmd2`.
-    Returns the base name of the leftmost program, without its path.
-    """
     for sep in ("&&", "||", ";", "|"):
         if sep in command:
             command = command.split(sep)[0]
@@ -117,7 +92,6 @@ def _extract_first_command(command: str) -> str:
     try:
         parts = shlex.split(command)
     except ValueError:
-        # Fallback for unparseable commands
         parts = command.split()
     if not parts:
         return ""
@@ -125,17 +99,10 @@ def _extract_first_command(command: str) -> str:
 
 
 def _is_destructive_command(cmd: str) -> bool:
-    """True when *cmd* is a known destructive program."""
     return cmd in DESTRUCTIVE_COMMANDS
 
 
 def assess_command(command: str) -> RiskAssessment:
-    """Report whether *command* is destructive and must be blocked.
-
-    This is a block/no-block decision, nothing more. Network access, package
-    installs and environment mutation are all permitted; they are not modelled
-    here because no caller would act on such a verdict.
-    """
     if not command or not command.strip():
         return RiskAssessment(is_destructive=False)
 

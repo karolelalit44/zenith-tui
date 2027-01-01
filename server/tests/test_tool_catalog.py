@@ -36,6 +36,7 @@ def make_tool(*, name: str, schema: dict | None = None, **attrs):
 EXPECTED_TOOLS = {
     "apply_patch",
     "bash",
+    "context_retrieve",
     "discover_capabilities",
     "file_copy",
     "file_delete",

@@ -17,7 +17,6 @@ from server.config.constants import (
     FILE_READ_TOOL,
     FILE_WRITE_TOOL,
     MAX_TOOL_OUTPUT_BASELINE,
-    MAX_TOOL_OUTPUT_TIERS,
     TERMINAL_TOOL,
     TOOL_MAX_OUTPUT_CHARS,
 )
@@ -36,8 +35,6 @@ logger = logging.getLogger(__name__)
 
 
 def redact_tool_params(tool_params: dict) -> dict:
-    """Return a log-safe view of tool params: file contents are replaced with
-    length markers so source code never leaks into logs."""
     redacted: dict = {}
     for key, value in tool_params.items():
         if key in ("content", "old_content", "new_content") and isinstance(value, str):
@@ -60,18 +57,11 @@ _SECRET_PATTERNS = [
 
 
 def redact_pii(text: str) -> str:
-    """Strip common secret/PII patterns from text before persistence."""
     for pat, replacement in _SECRET_PATTERNS:
         text = pat.sub(replacement, text)
     return text
 
 
-# Near-miss tool names observed in prod logs ("Hallucinated tools ignored:
-# read"). Each maps a 100%-invalid-today name to its read-only canonical
-# tool so one wasted error round-trip becomes a served call. Additions here
-# must stay read-only -> read-only; never alias toward a mutating tool.
-# Deliberately a literal table, not fuzzy matching: fuzzy would risk
-# executing a tool the model did not intend.
 _TOOL_NAME_ALIASES: dict[str, str] = {
     "read": FILE_READ_TOOL,
 }
@@ -94,26 +84,8 @@ def validate_tool_calls(
     return (valid, invalid)
 
 
-def _dynamic_max_output(context_window: int | None = None) -> int:
-    if context_window is None:
-        return MAX_TOOL_OUTPUT_BASELINE
-    for tier_window, tier_limit in MAX_TOOL_OUTPUT_TIERS:
-        if context_window >= tier_window:
-            return tier_limit
-    return MAX_TOOL_OUTPUT_BASELINE
-
-
-# Tools whose output is a verbatim terminal capture. Only these may have ANSI
-# escapes removed before the model sees them: anywhere else the escapes are part
-# of the payload, and stripping them desynchronises the model's copy from disk.
 TERMINAL_OUTPUT_TOOLS = frozenset({BASH_TOOL, "job_output"})
 
-# Scalar fields the model is allowed to see. The previous rule was a total
-# character budget, under which a single long value silently discarded every
-# other field — a unified diff reliably exceeded it, so file_edit and apply_patch
-# reported a bare "Edited x" with no pagination state and no verification. An
-# allowlist makes the model view independent of payload size, and anything
-# omitted is now announced rather than vanishing.
 MODEL_VISIBLE_METADATA_KEYS = frozenset(
     {
         "total_lines",
@@ -142,7 +114,6 @@ _MODEL_VISIBLE_VALUE_MAX_CHARS = 64
 
 
 def _model_visible_metadata(metadata: dict) -> tuple[dict, int]:
-    """Project tool metadata down to small scalars, plus the number omitted."""
     visible: dict = {}
     omitted = 0
     for key, value in metadata.items():
@@ -150,9 +121,7 @@ def _model_visible_metadata(metadata: dict) -> tuple[dict, int]:
             key in MODEL_VISIBLE_METADATA_KEYS
             and isinstance(value, (int, float, bool))
             and not isinstance(value, bytes)
-        ):
-            visible[key] = value
-        elif (
+        ) or (
             key in MODEL_VISIBLE_METADATA_KEYS
             and isinstance(value, str)
             and len(value) <= _MODEL_VISIBLE_VALUE_MAX_CHARS
@@ -179,9 +148,6 @@ def format_tool_result(
         )
         lines.append(compacted)
     elif result.success and not result.error:
-        # An empty body on a successful call is indistinguishable from a no-op
-        # once it reaches the model: it sees only the SUCCESS header and has no
-        # way to tell "this matched nothing" from "this was never attempted".
         lines.append("(no output)")
     if result.error:
         lines.append(f"Error: {result.error}")
@@ -200,13 +166,6 @@ MAX_DIFF_CAPTURE_CHARS = 50_000
 
 
 def capture_mutation_diff(workspace_root: str, tool_params: dict, result: ToolResult) -> str:
-    """Capture a git-native unified diff for a successful file mutation.
-
-    Uses ``git diff`` (with intent-to-add for brand-new files) so the UI can
-    render accurate hunks and line numbers. Falls back to any diff the tool
-    itself reported (e.g. a ``difflib`` patch in ``result.metadata``) when the
-    workspace is not a git repository.
-    """
     if not result.success:
         return ""
     target = str(tool_params.get("filepath") or tool_params.get("path") or "")
@@ -265,10 +224,6 @@ def build_tool_metadata(
     else:
         meta = {}
 
-    # Params-derived view (lengths only, no bodies) wins over tool-reported
-    # metadata so full file bodies never persist in events.
-    # Full file bodies must never persist in events: strip any raw content
-    # fields that a tool may have reported, keeping lengths only.
     if result.metadata:
         merged = dict(result.metadata)
         merged.update(meta)
@@ -279,11 +234,6 @@ def build_tool_metadata(
                 meta[_body_key + "_chars"] = len(_val)
                 del meta[_body_key]
 
-    # The tool's own report outranks the params-derived view for the match
-    # ladder. file_edit reports which rung actually matched ("exact", "trimmed",
-    # "whitespace_normalized"); a params-derived default applied through the
-    # merge above would overwrite that with "exact" and erase the only signal
-    # that an edit landed on a loosened match.
     if tool_name == FILE_EDIT_TOOL:
         meta.setdefault("match", "exact")
 
@@ -292,15 +242,12 @@ def build_tool_metadata(
         if diff:
             meta["diff"] = diff
 
-    # Every execution reports its wall-clock duration so the TUI can render a
-    # duration pill on every timeline row (not just shell commands).
     meta.setdefault("duration_ms", duration_ms)
 
     return meta
 
 
 def _resolve_workdir(workspace_root: str, target: str) -> Path | None:
-    """Resolve ``target`` against the workspace, or ``None`` if it escapes it."""
     workspace = Path(workspace_root).resolve()
     try:
         resolved = (workspace / target).resolve()
@@ -414,9 +361,6 @@ async def execute_tool(
         tool_name, tool_params, workspace_root, mode, session_id=session_id
     )
     orig_len = len(result.output) if result.output else 0
-    # file_read is line-bounded and self-paginating, so the default 10k baseline
-    # (which head-truncates, cutting the model off mid-file) does not apply.
-    # Use a larger ceiling so a dense default read is never silently clipped.
     read_max = (
         FILE_READ_MAX_OUTPUT_CHARS
         if tool_name == FILE_READ_TOOL
@@ -448,8 +392,6 @@ async def post_execution_hooks(
     tool_name: str, tool_params: dict, result: ToolResult, workspace_root: str, session_id: str
 ) -> list[Event]:
     events: list[Event] = []
-    # Todo mutations carry the full board snapshot in tool metadata; fold it into
-    # a `todo_board` event so the frontend board stays a pure function of events.
     if tool_name == "todo" and result.success:
         board = (result.metadata or {}).get("board")
         if isinstance(board, list):
@@ -473,16 +415,12 @@ async def post_execution_hooks(
         orch_events = (result.metadata or {}).get("orchestration_events")
         emitted = 0
         if isinstance(orch_events, list) and orch_events:
-            # Ordered captain-level lifecycle captured during the mission:
-            # captain_orchestration stages + crewmate spawned/status/complete/
-            # failed. Replayed in the exact order the orchestrator emitted them
-            # so the frontend's pinned orchestration card can stream the real
-            # narrative (think → delegate → work → complete) instead of a
-            # single after-the-fact snapshot.
             for entry in orch_events:
                 if not isinstance(entry, dict):
                     continue
                 kind_str = entry.get("kind")
+                if not isinstance(kind_str, str):
+                    continue
                 try:
                     kind = EventKind(kind_str)
                 except (ValueError, TypeError):
@@ -497,9 +435,6 @@ async def post_execution_hooks(
                 )
                 emitted += 1
         if emitted == 0:
-            # Legacy fallback: a lone last-snapshot still yields one event.
-            # Also covers a corrupt orchestration_events list where every
-            # entry was skipped above — never drop the card silently.
             orch_evt = (result.metadata or {}).get("orchestration_event")
             if isinstance(orch_evt, dict):
                 events.append(
@@ -525,18 +460,3 @@ async def post_execution_hooks(
             logger.debug("Auto-lint failed: %s", e)
     return events
 
-
-def auto_commit(workspace_root: str, files: list[str]) -> None:
-    if not files:
-        return
-    try:
-        git = GitOps(workspace_root)
-        if git.is_git_repo():
-            unique = list(dict.fromkeys(files))
-            result = git.commit(f"zenith: update {len(unique)} file(s)", files=unique)
-            if result.get("success"):
-                logger.info("AUTO-COMMIT: %s", result.get("hash", "unknown"))
-            else:
-                logger.debug("AUTO-COMMIT skipped: %s", result.get("error", "unknown"))
-    except Exception as e:
-        logger.debug("AUTO-COMMIT failed: %s", e)

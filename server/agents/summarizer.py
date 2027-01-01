@@ -47,22 +47,7 @@ class ConversationSummarizer:
         return (result or "").strip()
 
     async def _complete_isolated(self, prompt: str, model: str) -> str:
-        """Run the fold as a standalone request that cannot disturb the turn.
-
-        Three things make this safe rather than merely convenient:
-
-        * **Same model as the turn.** The summary is the only record of the tool
-          state and reasoning that produced the current work. A cheaper model
-          loses exactly the details a later turn needs, so the fold runs on
-          ``model`` and constrains the output length instead.
-        * **Its own prompt.** The fold prompt is not a prefix of the agent
-          prompt, so it can never *read* the turn's cached prefix, and it is
-          short enough that the provider will not retain a reusable entry for
-          it. A cache write here is pure waste on a cache that never hits.
-        * **Turn usage preserved.** ``complete()`` resets the provider's
-          cumulative ledger; left alone that would zero the running turn's
-          spend and under-report every total at the end of it.
-        """
+        """Run summarization while preserving the active turn's usage ledger."""
         provider: Any = self.provider
         accepts_model = "model" in inspect.signature(provider.complete).parameters
         kwargs: dict[str, Any] = {"model": model} if accepts_model else {}
@@ -78,21 +63,12 @@ class ConversationSummarizer:
         return await asyncio.wait_for(_call(), timeout=ZENITH_SUMMARIZER_TIMEOUT)
 
     def _serialize(self, messages: list[Message]) -> str:
-        """Flatten messages into the transcript the fold prompt embeds.
-
-        Tool-call structure is not preserved here. The fold's job is to carry
-        *state* forward, and it reads that state from the work_state and
-        decisions it returns, not from a transcript it cannot act on.
-        """
         return "\n".join(f"[{m.role}]: {m.content}" for m in messages if m.content)
 
     @staticmethod
     async def _report_degraded(
         event_sink: Callable[[str, str], Awaitable[None]] | None, session_id: str
     ) -> None:
-        # Surfaces a degraded summary to the user instead of failing silently.
-        # The fallback still returns a usable (reduced) summary so the session
-        # continues, but context continuity is weaker than a real one.
         if event_sink is None:
             return
         await event_sink(
@@ -135,9 +111,6 @@ class ConversationSummarizer:
 
     @staticmethod
     def _fallback(messages: list[Message]) -> str:
-        # Deterministic degradation (AGENT_RELIABILITY_PLAN P2.1): the objective
-        # is derived from the actual conversation (most recent user message) —
-        # never canned boilerplate that misrepresents the request.
         recent = [m for m in messages[-5:] if m.content]
         objective = ""
         for message in reversed(messages):

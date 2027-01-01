@@ -6,12 +6,11 @@ import { ChangesOverlay } from '../screens/ChangesOverlay';
 import { CompactionModal } from '../screens/Context/CompactionModal';
 import { ContextModal } from '../screens/Context/ContextModal';
 import { HelpModal } from '../screens/Help/HelpModal';
-import { ModeSelectScreen } from '../screens/ModeSelect';
+import { ModeSelectScreen } from '../screens/ModeSelect/ModeSelectScreen';
 import { ProviderFlow } from '../screens/Provider/ProviderFlow';
 import { SessionBrowserModal } from '../screens/Session/SessionBrowserModal';
 import { SettingsModal } from '../screens/Settings/SettingsModal';
 import UsageModal from '../screens/Usage/UsageModal';
-import type { TokenUsageStats } from '../services/api/TokenUsageService';
 import type { SessionSummary } from '../services/transport/WebSocketClient';
 import type { ScenarioEvent, ScenarioMode } from '../types/scenario';
 
@@ -21,18 +20,16 @@ interface OverlayRouterProps {
   selectedMode: ScenarioMode;
   totalTokens: number;
   events: ScenarioEvent[];
-  tokenUsageStats?: TokenUsageStats | null;
-  /** Cumulative run/API token usage (telemetry). */
+
   runTokens?: number;
   runPrompt?: number;
   runCompletion?: number;
   runEstimated?: boolean;
-  /** Latest composed-context occupancy snapshot. */
+
   contextInfo?: ContextInfoSnapshot | null;
   onSelectMode: (mode: ScenarioMode) => void;
   onClose: () => void;
   onComplete: () => void;
-  onOpenProvider?: () => void;
   onResumeSession?: (sessionId: string, summary: SessionSummary, messages?: Record<string, unknown>[]) => void;
   onCompactNow?: () => void;
 }
@@ -51,7 +48,6 @@ export const OverlayRouter: React.FC<OverlayRouterProps> = ({
   onSelectMode,
   onClose,
   onComplete,
-  onOpenProvider: _onOpenProvider,
   onResumeSession,
   onCompactNow,
 }) => {
@@ -100,7 +96,7 @@ export const OverlayRouter: React.FC<OverlayRouterProps> = ({
       )}
       {overlay === 'provider' && (
         <Box flexDirection="column" marginTop={1} width="100%">
-          <ProviderFlow onClose={onClose} onComplete={() => onComplete()} />
+          <ProviderFlow onClose={onClose} onComplete={onComplete} />
         </Box>
       )}
       {overlay === 'usage' && (
