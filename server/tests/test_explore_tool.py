@@ -368,7 +368,7 @@ def test_parallel_fanout_runs_batch_and_merges_duplicates(config, temp_dir):
     """
     import asyncio
 
-    from server.agents.loop import AgentLoop
+    from server.agents.simple_loop import SimpleLoop as AgentLoop
     from server.domain.events import EventKind
     from server.toolkit import create_default_registry
 

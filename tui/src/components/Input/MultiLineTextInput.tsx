@@ -36,13 +36,6 @@ export const MultiLineTextInput: React.FC<MultiLineTextInputProps> = React.memo(
 
     const lines = useMemo(() => value.split('\n'), [value]);
 
-    // Refs mirror the latest committed render so the useInput handler never reads
-    // a stale closure when keypresses arrive between renders (e.g. a paste right
-    // after a slash command clears the input). Every mutation below also updates
-    // valueRef/cursorRef synchronously BEFORE state commits: winpty and terminal
-    // emulators can deliver one large paste as multiple stdin chunks within the
-    // same tick, and relying on the render to sync the refs would make each chunk
-    // overwrite the previous one instead of appending.
     const valueRef = useRef(value);
     valueRef.current = value;
     const cursorRef = useRef(cursor);

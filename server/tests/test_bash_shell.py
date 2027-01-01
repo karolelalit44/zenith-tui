@@ -12,17 +12,21 @@ The BashTool tests then pin the fixed behavior end-to-end.
 """
 
 import asyncio
+import platform
 
 import pytest
 
 from server.shell_runner import resolve_shell as _resolve_shell
 from server.toolkit.tools.bash import BashTool
 
+_IS_WINDOWS = platform.system() == "Windows"
+
 
 def _run(coro):
     return asyncio.run(coro)
 
 
+@pytest.mark.skipif(not _IS_WINDOWS, reason="PowerShell-specific mechanism regression")
 def test_mechanism_shell_vs_exec_for_piped_command():
     """Empirical proof: cmd.exe splits pipes in shell-mode; exec does not."""
     command = "Write-Output 'alpha' | ForEach-Object { $_ }"
@@ -55,6 +59,7 @@ def test_mechanism_shell_vs_exec_for_piped_command():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not _IS_WINDOWS, reason="PowerShell-specific regression")
 async def test_bash_tool_powershell_pipeline_survives(temp_dir):
     """End-to-end F2 regression through BashTool.execute."""
     tool = BashTool(timeout=30)
@@ -67,6 +72,7 @@ async def test_bash_tool_powershell_pipeline_survives(temp_dir):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not _IS_WINDOWS, reason="PowerShell-specific regression")
 async def test_bash_tool_quotes_and_special_chars(temp_dir):
     """Quotes, $_ and braces must survive intact (single-argument contract)."""
     tool = BashTool(timeout=30)
@@ -91,12 +97,16 @@ async def test_bash_tool_cwd_is_workspace(temp_dir):
     marker = temp_dir / "cwd_marker.txt"
     marker.write_text("here", encoding="utf-8")
     tool = BashTool(timeout=30)
-    # Get-ChildItem is now routed to dedicated list_dir/glob tools; verify bash
-    # still honors workdir via a non-file-listing command (Get-Location).
-    result = await tool.execute({"command": "(Get-Location).Path"}, str(temp_dir))
+    if _IS_WINDOWS:
+        command = "(Get-Location).Path"
+        listing_command = "Get-ChildItem -Name"
+    else:
+        command = "pwd"
+        listing_command = "ls"
+    result = await tool.execute({"command": command}, str(temp_dir))
     assert result.success
     assert temp_dir.name in result.output or str(temp_dir) in result.output
     # dedicated tool bypass: shell listing must be refused
-    refused = await tool.execute({"command": "Get-ChildItem -Name"}, str(temp_dir))
+    refused = await tool.execute({"command": listing_command}, str(temp_dir))
     assert not refused.success
     assert "list_dir" in refused.error or "glob" in refused.error

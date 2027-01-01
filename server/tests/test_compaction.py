@@ -2,18 +2,13 @@ import pytest
 
 from server.agents.compaction import (
     CompactionStats,
-    _find_compaction_cut,
     _find_compaction_cut_budgeted,
     compact_tool_output,
     head_tail_trim,
     strip_ansi,
 )
-from server.agents.loop import (
-    AgentLoop,
-    _format_tool_result,
-)
+from server.agents.simple_loop import SimpleLoop as AgentLoop
 from server.config.constants import (
-    COMPACTION_KEEP_TAIL,
     MAX_TOOL_OUTPUT_BASELINE,
 )
 from server.config.providers import ProviderConfig
@@ -24,6 +19,7 @@ from server.providers import responder as r
 from server.providers.base import BaseProvider
 from server.toolkit import create_default_registry
 from server.toolkit.base import ToolResult
+from server.toolkit.executor import format_tool_result
 
 
 def _big_output(lines: int = 50000, line_len: int = 10) -> str:
@@ -98,29 +94,6 @@ class TestCompactToolOutput:
         assert CompactionStats().tokens_saved == 0
 
 
-class TestCompactionCutPoint:
-    def _history(self, n: int) -> list[Message]:
-        return [
-            Message(session_id="s", role="user" if i % 2 == 0 else "assistant", content=f"m{i}")
-            for i in range(n)
-        ]
-
-    def test_short_history_summarizes_everything(self):
-        assert _find_compaction_cut(self._history(5), keep_tail=COMPACTION_KEEP_TAIL) == 0
-
-    def test_cut_never_splits_tool_result_exchange(self):
-        msgs = self._history(30)
-        cut = _find_compaction_cut(msgs, keep_tail=COMPACTION_KEEP_TAIL)
-        assert cut > 0
-        assert msgs[cut - 1].role != "assistant"
-        assert len(msgs) - cut <= COMPACTION_KEEP_TAIL + 1
-
-    def test_cut_prefers_user_boundary(self):
-        msgs = self._history(28)
-        cut = _find_compaction_cut(msgs, keep_tail=COMPACTION_KEEP_TAIL)
-        assert msgs[cut - 1].role == "user"
-
-
 class TestCompactionCutTokenBudgeted:
     def _history(self, n: int) -> list[Message]:
         return [
@@ -178,7 +151,7 @@ class TestFormatToolResultCompaction:
     def test_huge_output_truncated_with_tail(self):
         output = _big_output(50000)
         result = ToolResult(success=True, output=output)
-        formatted = _format_tool_result("bash", result)
+        formatted = format_tool_result("bash", result)
         assert "SUCCESS" in formatted
         assert "truncated" in formatted
         assert len(formatted) < 20000
@@ -187,7 +160,7 @@ class TestFormatToolResultCompaction:
     def test_failure_keeps_error_and_tail(self):
         output = "stdout line\n" * 5000 + "final detail here"
         result = ToolResult(success=False, output=output, error="boom")
-        formatted = _format_tool_result("bash", result)
+        formatted = format_tool_result("bash", result)
         assert "FAILED" in formatted
         assert "boom" in formatted
         assert "final detail here" in formatted

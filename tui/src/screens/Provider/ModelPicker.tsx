@@ -10,11 +10,6 @@ interface ModelPickerProps {
   onClose: () => void;
 }
 
-/**
- * Inline model chooser for the /provider setup flow (one provider at a
- * time — there is no global model switcher; the active model comes from
- * the provider's saved config). Names come from the backend models API.
- */
 export const ModelPicker: React.FC<ModelPickerProps> = ({ provider, onSelect, onClose }) => {
   const [models, setModels] = useState<ProviderModelInfo[] | null>(null);
 
@@ -38,7 +33,6 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ provider, onSelect, on
     if (models && models.length > 0) {
       entries = models.map((m) => ({ id: m.id, name: m.name }));
     } else {
-      // Fallback while loading or when the catalog has no named models.
       entries =
         provider.meta.availableModels && provider.meta.availableModels.length > 0
           ? provider.meta.availableModels.map((m) => ({ id: m.id, name: m.name }))

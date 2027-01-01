@@ -1,17 +1,3 @@
-"""``file_stat`` — address and fingerprint a path without reading it.
-
-Every other way to learn a file's size, line count, or identity requires either
-reading it (wasting context on content the model does not need) or running a
-shell command (``stat``, ``wc -l``, ``md5sum``, ``git diff``) which is slower and
-less precise than a direct filesystem call.
-
-The important output is the fingerprint. A model that read a file, then edited
-it, cannot tell whether the file it read is still the file on disk — a build
-step, a formatter, or the user may have changed it in between. A content hash
-makes that decidable: the mutating tools accept the hash as an expectation, and
-a mismatch is reported as a conflict rather than silently overwriting whatever
-is there now.
-"""
 
 from __future__ import annotations
 
@@ -31,21 +17,11 @@ from ..errors import describe
 from ..path_validator import not_found_error, path_rejection_error, validate_path
 from .file_read import _BINARY_EXTENSIONS, _IMAGE_EXTENSIONS, _is_binary
 
-# Bytes sampled for line counting. Counting the lines of a multi-gigabyte log by
-# reading all of it would defeat the point of a metadata tool, so the count is
-# explicitly an estimate once the sample is exhausted rather than a silent lie.
 _LINE_SAMPLE_BYTES = 256 * 1024
 _HASH_CHUNK_BYTES = 1024 * 1024
 
 
 def _count_lines_sampled(path: Path) -> tuple[int, bool]:
-    """``(line_count, exact)`` for the whole file, or for a bounded prefix.
-
-    The full file is walked when it is small enough that doing so costs less
-    than the alternative. Past the sample budget the result is reported as
-    inexact, because a model that trusts a precise-looking number it did not
-    actually compute will page against a line that does not exist.
-    """
     size = path.stat().st_size
     if size <= _LINE_SAMPLE_BYTES:
         with path.open("rb") as handle:
@@ -114,9 +90,6 @@ class FileStatTool(BaseTool):
         if resolved is None:
             return ToolResult(success=False, error=path_rejection_error(rel_path, workspace_root) or "Path rejected.")
         if blocked_as_missing(get_matcher(workspace_root), rel_path):
-            # Reads of ignored paths are opaque by policy: the same not-found
-            # answer a genuinely absent file gets, so the ignore rules are not
-            # leaked through the error message.
             return ToolResult(success=False, error=not_found_error(rel_path, workspace_root))
         if not resolved.exists():
             return ToolResult(success=False, error=not_found_error(rel_path, workspace_root))

@@ -1,36 +1,3 @@
-export type EventKind =
-  | 'thinking'
-  | 'message'
-  | 'tool_call'
-  | 'tool_result'
-  | 'tool_step'
-  | 'error'
-  | 'warning'
-  | 'success'
-  | 'progress'
-  | 'plan_ready'
-  | 'context_compacted'
-  | 'context_compaction_started'
-  | 'context_compaction_ended'
-  | 'context_compaction_phase'
-  | 'context_compaction_flow'
-  | 'captain_orchestration'
-  | 'crewmate_spawned'
-  | 'crewmate_status'
-  | 'crewmate_complete'
-  | 'crewmate_failed'
-  | 'todo_board'
-  | 'session_created'
-  | 'session_resumed'
-  | 'session_state_changed'
-  | 'session_paused'
-  | 'session_renamed'
-  | 'session_error'
-  | 'session_status'
-  | 'session_summarized'
-  | 'context_updated'
-  | 'token_usage_recorded';
-
 export interface ThinkingThought {
   text: string;
   delay?: number;
@@ -41,14 +8,8 @@ export interface ThinkingEvent {
   id: string;
   thoughts: string[] | ThinkingThought[];
   duration: number;
-  /** Streaming placeholder — replaced in place by the next partial/final. */
-  partial?: boolean;
-}
 
-export interface FileLine {
-  text: string;
-  type: 'add' | 'remove' | 'context';
-  highlighted?: boolean;
+  partial?: boolean;
 }
 
 export interface ErrorEvent {
@@ -69,17 +30,25 @@ export interface WarningEvent {
   code?: string;
 }
 
+export interface PermissionRequestEvent {
+  kind: 'permission_request';
+  id: string;
+  requestId: string;
+  sessionId: string;
+  tool: string;
+  params: Record<string, unknown>;
+}
+
 export interface TokenInfo {
-  /** Context occupancy (composed messages) — drives the context gauge. */
   used: number;
   remaining: number;
   total: number;
   percent: number;
-  /** True when usage is estimated from characters, not reported by the provider. */
+
   estimated?: boolean;
-  /** True when the model's context window is unknown and a fallback was used. */
+
   windowEstimated?: boolean;
-  /** Cumulative run/API usage (telemetry only — never used as context occupancy). */
+
   runTotal?: number;
   runPrompt?: number;
   runCompletion?: number;
@@ -180,7 +149,7 @@ export interface ContextCompactionStartedEvent {
   message: string;
   used?: number;
   total?: number;
-  /** Who initiated the compaction: `automatic` (threshold) or `manual` (RPC). */
+
   trigger?: CompactionTrigger;
   status?: CompactionStatus;
 }
@@ -195,18 +164,13 @@ export interface ContextCompactionEndedEvent {
   total?: number;
   preserved?: ContextPreservation;
   failed?: boolean;
-  /** Human-readable summary of what the compaction pass preserved. */
+
   summary?: string;
-  /** Who initiated the compaction: `automatic` (threshold) or `manual` (RPC). */
+
   trigger?: CompactionTrigger;
   status?: CompactionStatus;
 }
 
-/**
- * Explicit phase transition emitted by the compaction pipeline so the UI can
- * animate the full compaction lifecycle dynamically. The backend emits one of
- * these for each stage (preserving → compacting → verifying).
- */
 export interface ContextCompactionPhaseEvent {
   kind: 'context_compaction_phase';
   id: string;
@@ -214,17 +178,12 @@ export interface ContextCompactionPhaseEvent {
   label?: string;
   beforeTokens?: number;
   afterTokens?: number;
-  /** Who initiated the compaction: `automatic` (threshold) or `manual` (RPC). */
+
   trigger?: CompactionTrigger;
 }
 
 export type CompactionPhase = 'preparing' | 'preserving' | 'compacting' | 'verifying' | 'ready' | 'failed';
 
-/**
- * Structured record of what a compaction pass preserved or compressed.
- * Every field is optional: the UI must never fabricate metrics the backend
- * did not actually calculate.
- */
 export interface ContextPreservation {
   requirements?: number;
   decisions?: number;
@@ -237,12 +196,6 @@ export interface ContextPreservation {
   obsoleteStates?: number;
 }
 
-/**
- * Synthetic, consolidated compaction lifecycle event. The ScenarioRenderer
- * folds `context_compaction_started` / `context_compacted` /
- * `context_compaction_ended` into a single one of these so the UI renders ONE
- * continuous status component instead of many duplicate rows.
- */
 export interface ContextCompactionFlowEvent {
   kind: 'context_compaction_flow';
   id: string;
@@ -253,12 +206,12 @@ export interface ContextCompactionFlowEvent {
   tokensSaved?: number;
   summaryChars?: number;
   preserved?: ContextPreservation;
-  /** Short sub-lines captured from tool-level compaction steps (max ~3). */
+
   notes?: string[];
-  /** Human-readable summary of what the compaction pass preserved. */
+
   summary?: string;
   failed?: boolean;
-  /** Who initiated the compaction: `automatic` (threshold) or `manual` (RPC). */
+
   trigger?: CompactionTrigger;
   status?: CompactionStatus;
 }
@@ -271,7 +224,7 @@ export interface TurnManifestEvent {
   remaining: string[];
   completed: boolean;
   stalled: boolean;
-  /** True when a substantive answer (or salvage summary) was produced. */
+
   answered?: boolean;
   files: { path: string; exists: boolean; size: number }[];
 }
@@ -377,10 +330,6 @@ export interface SubtaskItem {
   note?: string;
 }
 
-/**
- * A single work item on the todo board. `progress` is always derived in the UI
- * from `status` + subtasks and is never trusted from the wire.
- */
 export interface TodoItem {
   id: string;
   title: string;
@@ -405,11 +354,6 @@ export interface TodoBoardChange {
   to?: unknown;
 }
 
-/**
- * A snapshot of the entire todo board. Every emission carries the FULL board
- * so the UI is a pure function of the latest event — any backend that emits
- * this shape (live WS or fixture) renders identically with zero UI changes.
- */
 export interface TodoBoardEvent {
   kind: 'todo_board';
   id: string;
@@ -419,12 +363,6 @@ export interface TodoBoardEvent {
   message?: string;
 }
 
-/**
- * Lightweight session lifecycle status line (e.g. "Session created", "Session
- * resumed"). Backend session events carry a `session_id` plus a small number of
- * fields; they are operational signals, so the UI renders them as dim status
- * lines rather than prominent cards.
- */
 export interface SessionInfoEvent {
   kind:
     | 'session_created'
@@ -440,24 +378,19 @@ export interface SessionInfoEvent {
     | 'session_status';
   id: string;
   sessionId?: string;
-  /** Short human line summarizing the transition (derived from kind + fields). */
+
   message: string;
   fromState?: string;
   toState?: string;
   reason?: string;
   title?: string;
   error?: string;
-  /** Original session id for `session_duplicated`. */
+
   originalId?: string;
-  /** Current run status when the backend broadcasts a `session_status` row. */
+
   status?: string;
 }
 
-/**
- * Composed-context occupancy snapshot pushed by the backend as context grows
- * (`context_updated`). Purely informational: the authoritative frame for the
- * gauge remains the SUCCESS `tokenInfo`. Not the same as cumulative run usage.
- */
 export interface ContextUpdatedEvent {
   kind: 'context_updated';
   id: string;
@@ -467,11 +400,6 @@ export interface ContextUpdatedEvent {
   percent: number;
 }
 
-/**
- * Provider-billed token accounting row pushed by the backend
- * (`token_usage_recorded`). Cumulative API spend only — never the composed
- * context occupancy. `totalTokens` is the provider-billed run total.
- */
 export interface TokenUsageRecordedEvent {
   kind: 'token_usage_recorded';
   id: string;
@@ -482,13 +410,6 @@ export interface TokenUsageRecordedEvent {
   addedCost?: number;
 }
 
-/**
- * Structured snapshot of the backend's authoritative SessionRunState. Every
- * field is optional and the UI never fabricates values the wire did not carry.
- * `final` is the terminal outcome record (kind/message/code) closed by a
- * SUCCESS or ERROR event; `manifest` is the turn manifest's created/modified
- * record; `todo` mirrors the session todo board.
- */
 export interface RunStateSnapshot {
   status?: string;
   mode?: string;
@@ -521,18 +442,13 @@ export interface RunStateSnapshot {
   }[];
 }
 
-/**
- * End-of-run summary pushed by the backend (`session_summarized`). Carries the
- * authoritative SessionRunState snapshot plus an optional human summary; the
- * FinalSummaryCard renders from `runState`, never from prose.
- */
 export interface SessionSummarizedEvent {
   kind: 'session_summarized';
   id: string;
   sessionId?: string;
-  /** Optional human-readable summary (compact context summary, when present). */
+
   summary?: string;
-  /** Convenience mirror of `runState.findings` (what the run discovered). */
+
   findings?: string[];
   runState?: RunStateSnapshot;
 }
@@ -545,6 +461,7 @@ export type ScenarioEvent =
   | ToolStepEvent
   | ErrorEvent
   | WarningEvent
+  | PermissionRequestEvent
   | SuccessEvent
   | ProgressEvent
   | PlanReadyEvent
@@ -580,7 +497,7 @@ export interface FileAttachment {
   name: string;
   mimeType: string;
   size: number;
-  /** 'file' for a regular file, 'folder' for a directory reference. */
+
   kind?: 'file' | 'folder';
 }
 

@@ -14,11 +14,6 @@ DISCOVERY_TOOLS: tuple[str, ...] = (DISCOVER_CAPABILITIES_TOOL, GET_TOOL_DEFINIT
 
 
 def build_mode_tool_seed(seed_tools: list[str] | None = None) -> list[str]:
-    """Combine the initial seed tools with the always-on discovery meta-tools.
-
-    When seed_tools is None or empty, returns only DISCOVERY_TOOLS so the model
-    operates in on-demand capability loading mode.
-    """
     seed = list(seed_tools or [])
     for name in DISCOVERY_TOOLS:
         if name not in seed:
@@ -27,13 +22,6 @@ def build_mode_tool_seed(seed_tools: list[str] | None = None) -> list[str]:
 
 
 class SchemaResolver:
-    """Tracks the bounded set of tool schemas offered to the model on each turn.
-
-    The active set is seeded with the mode's core tools plus the discovery
-    meta-tools, and grows on demand when the model requests a tool definition or
-    the loop escalates a registered-but-unoffered tool. It never offers more than
-    ``max_tools`` schemas per turn; the discovery meta-tools are always retained.
-    """
 
     def __init__(
         self,
@@ -42,15 +30,9 @@ class SchemaResolver:
         max_tools: int = MAX_ACTIVE_TOOLS_PER_TURN,
     ) -> None:
         self.registry = registry
-        # Core seed tools + discovery meta-tools are never evicted, so escalating
-        # an on-demand tool can't drop a core tool (e.g. file_read) from the
-        # active set. Only escalated tools are candidates for eviction.
         self._always_on: tuple[str, ...] = tuple(DISCOVERY_TOOLS) + tuple(seed or [])
         self._max_tools = max_tools
         self._active: OrderedDict[str, None] = OrderedDict()
-        # Token measurement walks every active schema through the tokenizer, and
-        # the active set changes on every escalation mid-turn. Memoising on the
-        # exact set means the common no-change case is a tuple compare.
         self._schema_token_cache: tuple[tuple[tuple[str, ...], str, str], int] | None = None
         for name in seed or []:
             self.request_tool(name)
@@ -72,18 +54,6 @@ class SchemaResolver:
         return True
 
     def request_tools(self, names: list[str]) -> list[str]:
-        """Escalate a whole batch at once (e.g. every tool the model called in
-        a multi-call turn) without stranding any member of the batch.
-
-        Single-name eviction is FIFO: with a nearly-full seed, the first of N
-        escalated tools would be evicted as the Nth is added, so a model that
-        calls ``file_delete`` then ``job_kill`` then ``explore`` in one turn
-        would have ``file_delete`` bounced from the active set and mislabeled
-        "Hallucinated tool" before it even executes. Batch escalation adds all
-        names first, then evicts only non-batch overflow.
-
-        Returns the names that survived (i.e. are present in the active set).
-        """
         if self.registry is None:
             return []
         requested = [n for n in names if self.registry.get(n) is not None]
@@ -118,16 +88,6 @@ class SchemaResolver:
         return schemas_to_openai_tools(self.schemas(mode))
 
     def schema_tokens(self, model: str, mode: str | None = None) -> int:
-        """Tokens the offered tool schemas consume on every request.
-
-        Not part of any message, so it is invisible to message-level token
-        counting while occupying the context window on every call. Callers that
-        gate on occupancy must fold this in.
-
-        With ``mode`` the measurement follows what ``openai_tools(mode)`` would
-        actually send, which is a subset of the active set — counting the whole
-        set would bill schemas this request never carried.
-        """
         if self.registry is None:
             return 0
         active = tuple(self._active)

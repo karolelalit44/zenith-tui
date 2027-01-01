@@ -4,9 +4,7 @@ import {
   insertMentionAt,
   parseMentions,
   parseStyledSegments,
-  removeMention,
   replaceMention,
-  tokenAtOffset,
 } from '../src/utils/mentionTokens';
 
 describe('parseMentions', () => {
@@ -64,24 +62,11 @@ describe('replaceMention', () => {
   });
 });
 
-describe('insertMentionAt and removeMention', () => {
+describe('insertMentionAt', () => {
   it('inserts a mention at a position', () => {
     const { value, end } = insertMentionAt('fix  now', 4, 'a.ts');
     expect(value).toBe('fix @a.ts now');
     expect(end).toBe(9);
-  });
-
-  it('removes a mention token', () => {
-    const tokens = parseMentions('fix @a.ts now');
-    const { value } = removeMention('fix @a.ts now', tokens[0]);
-    expect(value).toBe('fix  now');
-  });
-});
-
-describe('tokenAtOffset', () => {
-  it('finds the token containing a position', () => {
-    const t = tokenAtOffset('fix @a.ts now', 6);
-    expect(t?.raw).toBe('@a.ts');
   });
 });
 

@@ -195,6 +195,10 @@ class TestEvidenceBackedFindings:
         assert any("glob" in u for u in result.unverified)
 
 
+def test_crewmate_call_limit_is_bounded_and_not_unrealistically_short():
+    assert 6 < CREWMATE_TOOL_CALL_LIMIT <= 16
+
+
 class TestReadOnlyToolSurface:
     @staticmethod
     def _tool_name(tool) -> str | None:

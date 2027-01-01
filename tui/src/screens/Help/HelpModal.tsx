@@ -1,9 +1,9 @@
 import { Box, Text, useInput } from 'ink';
 import React from 'react';
 import { ModalFooter } from '../../components/ui/ModalFooter';
-import { RoundedBox } from '../../components/ui/RoundedBox';
+import { RoundedBox } from '../../components/ui/RoundedBox/RoundedBox';
+import { APP_VERSION } from '../../config/appConfig';
 import { formatKeyBind, KEYBINDINGS, type KeybindId, type Keybinding } from '../../config/keybind';
-import { APP_VERSION } from '../../constants/app';
 import { commandRegistry } from '../../services/api/CommandRegistry';
 import { useTheme } from '../../theme/ThemeContext';
 

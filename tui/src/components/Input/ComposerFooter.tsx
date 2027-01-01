@@ -11,11 +11,11 @@ interface ComposerFooterProps {
   providerName: string;
   dir: string;
   branch: string;
-  /** Cumulative run/API usage (telemetry). */
+
   runTokens?: number;
-  /** Composed-context occupancy percent (0–100). Omitted → no gauge renders. */
+
   contextPercent?: number;
-  /** Whether Calm Mode is active. **/
+
   calmMode?: boolean;
 }
 
@@ -43,7 +43,7 @@ export const ComposerFooter: React.FC<ComposerFooterProps> = React.memo(
 
     return (
       <Box flexDirection="row" width="100%" justifyContent="space-between" alignItems="center" flexWrap="nowrap">
-        {/* Left Section: Mode label + Model chip + Provider */}
+        {}
         <Box flexDirection="row" flexShrink={1} flexGrow={1} alignItems="center" overflow="hidden">
           <Text color={theme.colors.text.emerald} wrap="truncate-end">
             {layout.modeLabel}
@@ -60,7 +60,7 @@ export const ComposerFooter: React.FC<ComposerFooterProps> = React.memo(
           ) : null}
         </Box>
 
-        {/* Right Section: folder:branch */}
+        {}
         {showRight ? (
           <Box flexDirection="row" flexShrink={0} alignItems="center" marginLeft={1}>
             {layout.dirText ? (

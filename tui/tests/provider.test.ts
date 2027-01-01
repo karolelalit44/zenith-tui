@@ -21,8 +21,8 @@ function provider(overrides: Partial<ProviderInfo>): ProviderInfo {
   };
 }
 
-function model(id: string, name: string, isDefault: boolean): ProviderModelInfo {
-  return { id, name, context_window: 128000, description: '', is_default: isDefault };
+function model(id: string, name: string): ProviderModelInfo {
+  return { id, name, context_window: 128000, description: '' };
 }
 
 /** Backend-equivalent payload (SQL-backed `/startup/providers`). */
@@ -32,15 +32,15 @@ const LIST: ProviderListResponse = {
       id: 'openrouter',
       name: 'OpenRouter',
       model: 'openrouter/free',
-      models: { 'openrouter/free': model('openrouter/free', 'Free Models Router', true) },
+      models: { 'openrouter/free': model('openrouter/free', 'Free Models Router') },
     }),
     provider({
       id: 'openai',
       name: 'OpenAI',
       model: 'gpt-4o-mini',
       models: {
-        'gpt-4o-mini': model('gpt-4o-mini', 'GPT-4o Mini', true),
-        'o3-mini': model('o3-mini', 'o3-mini', false),
+        'gpt-4o-mini': model('gpt-4o-mini', 'GPT-4o Mini'),
+        'o3-mini': model('o3-mini', 'o3-mini'),
       },
     }),
     provider({ id: 'anthropic', name: 'Anthropic', model: 'claude-sonnet-4-20250514' }),

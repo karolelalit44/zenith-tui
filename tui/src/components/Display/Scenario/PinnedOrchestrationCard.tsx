@@ -7,7 +7,6 @@ import type { CrewmateAgent, CrewmateStatus, TimelineEntry } from '../../../type
 import { type ConsolidatedOrchestration, deriveOrchestrationFlags } from '../../../utils/orchestration';
 import { Spinner } from '../../ui/Spinner';
 
-/** The pinned card is a summary, not a roster: cap both lists it renders. */
 const MAX_VISIBLE_CREWMATES = 4;
 const MAX_VISIBLE_TIMELINE = 2;
 const UNKNOWN_TIME = '--:--';
@@ -46,11 +45,6 @@ function formatTimelineTime(timestamp: string): string {
   return timestamp.slice(0, 5) || UNKNOWN_TIME;
 }
 
-/**
- * Strip the actor prefix that `consolidateOrchestrationEvents` bakes into each
- * timeline message. Persisted sessions hold the old prefixed string shape, so
- * this stays as a read-side fallback until every stored entry is structured.
- */
 function cleanTimelineMessage(message: string): string {
   return message
     .replace(/^Captain Zenith\s*❯\s*/i, '')
@@ -74,11 +68,6 @@ export const PinnedOrchestrationCard: React.FC<PinnedOrchestrationCardProps> = R
     const failedCount = crewmates.filter((crewmate) => crewmate.status === 'failed').length;
     const completedCount = crewmates.filter((crewmate) => crewmate.status === 'completed').length;
     const hasSuccessCrew = completedCount > 0;
-    // `active_step` is usually free-text in-flight activity ("Reading tools.py"),
-    // which is the most useful thing on this line. It is sometimes a state token
-    // instead ("complete"/"thinking"/"delegating"), and those are already spoken
-    // for by the stage label in the header — promoting one made the objective
-    // line read "↳ delegating". Fall back to the captain's message in that case.
     const stepIsStateToken =
       Boolean(event.activeStep) && (event.activeStep === event.stage || event.activeStep === stageLabel);
     const objective = (!stepIsStateToken && event.activeStep) || event.captainMessage || '';

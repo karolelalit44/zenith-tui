@@ -56,24 +56,7 @@ function buildPendingBoard(
   };
 }
 
-/**
- * Fold every `todo_board` emission in one turn into a single stable board card.
- *
- * The live stream emits a full snapshot per transition, so the UI must not
- * render N rows — it renders ONE card carrying the LATEST snapshot's board
- * verbatim (`last.board`). Earlier snapshots contribute only the bounded
- * activity log of lifecycle transitions.
- *
- * This is deliberately latest-snapshot, not a union of every item ever seen.
- * A union would resurrect items a later `todo` write had already removed, and
- * would carry a previous turn's finished items into a new one. The card is
- * scoped to a single turn by its caller; do not feed it events from several
- * turns and expect per-turn isolation.
- *
- * Returns `null` when no `todo_board` events are present.
- */
 export function consolidateTodoBoardEvents(events: ScenarioEvent[]): ConsolidatedTodoBoard | null {
-  // Find index of the latest explicit todo_board event
   let lastBoardIdx = -1;
   for (let i = events.length - 1; i >= 0; i--) {
     if (events[i].kind === TODO_BOARD_KIND) {
@@ -82,10 +65,6 @@ export function consolidateTodoBoardEvents(events: ScenarioEvent[]): Consolidate
     }
   }
 
-  // Check for in-flight tool_step or tool_call that executed after the latest
-  // todo_board. A resolved tool_step carries the real board in metadata.board.
-  // A pending tool_step or raw tool_call only carries the MODEL-REQUESTED
-  // board; surface it as pending (unconfirmed) to avoid false-completeness.
   for (let i = events.length - 1; i > lastBoardIdx; i--) {
     const ev = events[i];
     if (ev.kind === 'tool_step' && ev.tool === 'todo') {

@@ -6,7 +6,9 @@ timeout / cancelled. Additive — the buffering background+poll path stays for P
 """
 
 import asyncio
+import os
 import platform
+import signal
 
 import pytest
 
@@ -64,6 +66,38 @@ class TestStreamingRunner:
             # Ensure the generator is fully consumed / closed (raise happens inside).
             for _ in events:
                 pass
+
+    @pytest.mark.asyncio
+    async def test_cancellation_kills_process_group(self, tmp_path):
+        if _IS_WINDOWS:
+            pytest.skip("process-group assertion is POSIX-specific")
+
+        pid_file = tmp_path / "sleep.pid"
+        command = f"sleep 30 & echo $! > {pid_file}; wait"
+
+        async def consume():
+            async for _ in run_shell_command_streamed(command, cwd=str(tmp_path)):
+                pass
+
+        task = asyncio.create_task(consume())
+        for _ in range(20):
+            if pid_file.exists():
+                break
+            await asyncio.sleep(0.05)
+        assert pid_file.exists(), "the test process did not start"
+        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.2)
+
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            return
+        os.kill(child_pid, signal.SIGKILL)
+        pytest.fail(f"cancelled shell left child process {child_pid} running")
 
 
 class TestStreamingContract:

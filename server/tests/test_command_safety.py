@@ -1,10 +1,7 @@
 """Tests for destructive-command blocking.
 
-Zenith performs no permission gating, so ``assess_command`` answers exactly one
-question: is this command blocked outright? Everything that is merely unusual —
-network access, package installs, environment mutation — is permitted, and these
-tests pin that down so a future "let's gate this too" change is a visible
-behaviour change rather than a silent one.
+``assess_command`` answers exactly one question: is this command always blocked?
+Permission-gated mutations are covered separately by the permission suite.
 """
 
 import pytest

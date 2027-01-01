@@ -30,7 +30,6 @@ export interface ModelInfo {
   name: string;
   description?: string;
   context_window?: number;
-  is_default?: boolean;
 }
 
 export interface ProviderMeta {
@@ -64,8 +63,6 @@ export interface ProviderModelInfo {
   name: string;
   context_window: number;
   description: string;
-  is_default: boolean;
-  status?: string;
   max_output_tokens?: number;
 }
 
@@ -98,7 +95,6 @@ export interface ProviderListResponse {
   max_context_tokens?: number;
 }
 
-/** Lightweight provider catalog item — the `/providers` list carries no models. */
 export interface ProviderCatalogItem {
   id: string;
   name: string;
@@ -106,16 +102,12 @@ export interface ProviderCatalogItem {
   base_url?: string;
 }
 
-/** Paginated models returned by `GET /providers/{id}/models`. */
 export interface ProviderModelListResponse {
   models: ProviderModelInfo[];
   total: number;
   offset: number;
   limit: number;
 }
-
-/** Number of models rendered per page in the shared model selector. */
-export const MODELS_PER_PAGE = 5;
 
 export interface ValidationStep {
   key: string;

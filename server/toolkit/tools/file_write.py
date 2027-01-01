@@ -22,8 +22,6 @@ from .file_mutation_queue import FILE_MUTATION_QUEUE
 
 
 def _line_count(text: str) -> int:
-    """Lines a body of text occupies; a trailing newline closes the last line
-    rather than opening a new one."""
     if not text:
         return 0
     count = text.count("\n")
@@ -31,18 +29,10 @@ def _line_count(text: str) -> int:
 
 
 def norm_content_join(existing: str, joiner: str, addition: str) -> str:
-    """Existing text, a separator if one is needed, then the addition."""
     return existing + joiner + addition
 
 
 def _looks_binary(raw: bytes) -> bool:
-    """Cheap binary sniff, mirroring the read tool's content rule.
-
-    Overwriting is destructive and irreversible, so a file that is not text must
-    be refused rather than silently replaced with UTF-8. Reading it back with
-    ``errors="replace"`` would turn every non-UTF-8 byte into U+FFFD and destroy
-    the original encoding without saying so.
-    """
     if not raw:
         return False
     if b"\x00" in raw[:1024]:
@@ -89,12 +79,7 @@ class FileWriteTool(BaseTool):
                 "mode": {
                     "type": "string",
                     "enum": ["create", "overwrite", "append"],
-                    "description": (
-                        "create: fail if the file exists (default). overwrite: replace the "
-                        "whole content, failing only if the file is absent. append: add to "
-                        "the end of an existing file. 'append' is the operation a shell "
-                        "'>>' redirect would do; prefer it over reading a file to append."
-                    ),
+                    "description": "create (default): fail if exists; overwrite: replace; append: add to end.",
                 },
                 "line_endings": {
                     "type": "string",
@@ -141,14 +126,9 @@ class FileWriteTool(BaseTool):
                 ),
             )
         if mode in ("overwrite", "append"):
-            # Both operate on a file that must already exist, so the
-            # "already exists" gate below must not fire for them.
             overwrite = True
         existed = resolved.exists()
         if resolved.is_dir():
-            # A directory does "already exist", so without this check the model
-            # is told to pass overwrite: true — advice that cannot possibly work
-            # and that the model has no way to discover is wrong.
             return ToolResult(
                 success=False,
                 error=(
@@ -174,10 +154,6 @@ class FileWriteTool(BaseTool):
                 ),
             )
         try:
-            # Probe and mutate inside one critical section. Reading the existing
-            # encoding outside the lock leaves a window in which a concurrent
-            # writer can change the file between the probe and the write, so the
-            # bytes written would be encoded for a file that no longer exists.
             async with FILE_MUTATION_QUEUE.mutation(workspace_root):
                 has_bom = False
                 existing_text = ""
@@ -214,11 +190,6 @@ class FileWriteTool(BaseTool):
                     if actual != expected:
                         return ToolResult(success=False, error=conflict_error(rel_path))
 
-                # An existing file's dominant line ending is the destination's
-                # style, and the whole content is written in that style. Probing
-                # for the *presence* of CRLF anywhere in the file would restyle a
-                # mixed-ending file wholesale — including a file that merely
-                # contains a CRLF inside a string literal.
                 norm_content = content
                 forced = params.get("line_endings")
                 if forced in ("lf", "crlf"):
@@ -246,15 +217,9 @@ class FileWriteTool(BaseTool):
                         out_bytes = b"\xef\xbb\xbf" + out_bytes
                     action = "Updated" if existed else "Created"
 
-                # Serialize the filesystem mutation per workspace (opencode's
-                # file-mutation Semaphore) so parallel tool calls cannot race on
-                # the same file.
                 resolved.parent.mkdir(parents=True, exist_ok=True)
                 resolved.write_bytes(out_bytes)
 
-            # Read slices are cached per absolute path, so invalidation is global
-            # and unconditional: a write from a delegated, background or resumed
-            # session must still invalidate the primary session's cached slice.
             evict_read_cache_path(str(resolved))
             session_id = current_tool_session_id.get() or ""
             if session_id:

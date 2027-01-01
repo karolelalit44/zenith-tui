@@ -6,16 +6,7 @@ import re
 import shlex
 from pathlib import Path
 
-from server.config.constants import DEFAULT_CONTEXT_WINDOW, SMALL_CONTEXT_WINDOW
-
 logger = logging.getLogger(__name__)
-
-
-def reflection_error_limit(context_window: int = DEFAULT_CONTEXT_WINDOW) -> int:
-    if context_window <= SMALL_CONTEXT_WINDOW:
-        return 3
-    extra = (context_window - SMALL_CONTEXT_WINDOW) // 64000
-    return min(3 + extra, 20)
 
 
 _INTERACTIVE_CMD_PATTERNS = re.compile(
@@ -75,24 +66,11 @@ def detect_interactive_command(command: str) -> str | None:
 
 
 _VENV_DIR = ".venv"
-
-# Interpreters that mean "the system Python" in a project that has its own venv.
-# ``py`` is the Windows launcher; omitting it is why this guard was inert on
-# Windows checkouts, where ``py -m pytest`` is the idiomatic invocation.
 _SYSTEM_PYTHONS = {"python", "python3", "py"}
 _PYTEST_SCRIPTS = {"pytest", "py.test"}
 
 
 def _venv_python(workspace_root: str) -> str | None:
-    """Path to the workspace virtualenv's interpreter, relative to the workspace.
-
-    Derived rather than hardcoded: a venv lays its interpreter out as
-    ``.venv/bin/python`` on POSIX and ``.venv\\Scripts\\python.exe`` on Windows, so
-    a fixed POSIX path makes this check silently inert on every Windows
-    checkout — the guard never fires and the message it would print names a file
-    that is not there. Relative because the command runs with the workspace as
-    its working directory.
-    """
     root = Path(workspace_root) / _VENV_DIR
     candidates = (
         root / "Scripts" / "python.exe",
@@ -106,11 +84,6 @@ def _venv_python(workspace_root: str) -> str | None:
 
 
 def _venv_activation_tokens(workspace_root: str) -> list[str]:
-    """Every spelling of "activate this workspace venv" for the current layout.
-
-    Derived next to the interpreter lookup so the accept-path and the
-    correct-path cannot disagree about which platform they are on.
-    """
     root = Path(workspace_root) / _VENV_DIR
     return [
         p.relative_to(workspace_root).as_posix()
@@ -120,12 +93,6 @@ def _venv_activation_tokens(workspace_root: str) -> list[str]:
 
 
 def _split_command(command: str) -> list[str]:
-    """Tokenize a command for policy inspection, never for execution.
-
-    ``shlex`` is POSIX-only while the bash tool runs PowerShell on Windows, so a
-    POSIX-only parse either fails or silently changes meaning. Fall back to
-    whitespace splitting rather than pretending to understand PowerShell quoting.
-    """
     try:
         return shlex.split(command.strip(), posix=True)
     except ValueError:
@@ -140,7 +107,6 @@ def check_project_test_runner(command: str, workspace_root: str) -> str | None:
     parts = _split_command(command)
     if not parts:
         return None
-    # Already inside the workspace virtualenv: nothing to correct.
     if venv_python in command:
         return None
     if any(token in command for token in _venv_activation_tokens(workspace_root)):
@@ -158,20 +124,10 @@ def check_project_test_runner(command: str, workspace_root: str) -> str | None:
     return f"Use the workspace virtualenv for pytest: {venv_python} -m pytest{suffix}"
 
 
-# Generic names for an entrypoint that serves rather than runs and exits. Matched
-# against the module's final segment and against a subcommand following ``-m``,
-# so ``python -m http.server``, ``python -m myapp serve`` and
-# ``python -m server.main serve`` are all caught without naming any one
-# repository's module layout.
 _LONG_RUNNING_ENTRYPOINTS = frozenset(
     {"http", "serve", "server", "runserver", "run", "asgi", "wsgi", "worker", "web"}
 )
-
-# Package managers whose script invocation names a script in a manifest.
 _RUNNERS = {"npm": "run", "pnpm": "run", "yarn": ""}
-
-# Binaries that are servers by construction: a script body that invokes one
-# does not exit, whatever the script happens to be named.
 _LONG_RUNNING_BINARIES = frozenset(
     {
         "vite",
@@ -192,8 +148,6 @@ _LONG_RUNNING_BINARIES = frozenset(
         "pm2",
     }
 )
-
-# Substrings in a resolved script body that mean the process does not terminate.
 _LONG_RUNNING_BODY_MARKERS = ("--watch", "-w ", " --host", "watch")
 
 
@@ -205,7 +159,6 @@ def _looks_long_running(script_body: str) -> bool:
 
 
 def _manifest_scripts(manifest_dir: Path) -> dict[str, str]:
-    """A package.json's script table, or an empty mapping if it is unusable."""
     try:
         data = json.loads((manifest_dir / "package.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -217,7 +170,6 @@ def _manifest_scripts(manifest_dir: Path) -> dict[str, str]:
 
 
 def _manifest_dir_for(parts: list[str], lowered: list[str], workspace_root: str) -> Path:
-    """Where the runner will read package.json from."""
     manifest_dir = Path(workspace_root) if workspace_root else Path.cwd()
     for flag in ("--prefix", "-C", "--cwd"):
         if flag in lowered:
@@ -229,13 +181,6 @@ def _manifest_dir_for(parts: list[str], lowered: list[str], workspace_root: str)
 
 
 def check_long_running_dev_server(command: str, workspace_root: str = "") -> str | None:
-    """Refuse to start a server that never exits, from inside an agent turn.
-
-    The script name is resolved from the workspace manifest rather than matched
-    against a list of common names. A name list misses ``start:api`` and
-    ``dev:web`` while still refusing those same words in projects that never
-    intended them as servers.
-    """
     parts = _split_command(command)
     if not parts:
         return None
@@ -247,8 +192,6 @@ def check_long_running_dev_server(command: str, workspace_root: str = "") -> str
         if idx >= len(lowered):
             return None
         module = lowered[idx]
-        # The entrypoint may be named by the module (``http.server``) or by a
-        # subcommand after it (``myapp serve``).
         candidates = [module.rsplit(".", 1)[-1], *lowered[idx + 1 :]]
         offending = next(
             (c for c in candidates if c.isalpha() and c in _LONG_RUNNING_ENTRYPOINTS), None
@@ -297,11 +240,6 @@ def parse_cd_prefix(command: str) -> tuple[str | None, str]:
     if target is None or not remainder:
         return None, command
     return target, remainder
-
-
-def strip_cd_prefix(command: str) -> str:
-    _, remainder = parse_cd_prefix(command)
-    return remainder
 
 
 def schemas_to_openai_tools(schemas: list[dict]) -> list[dict]:

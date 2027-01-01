@@ -30,7 +30,7 @@ def serve(host: str | None, port: int | None):
 
 @cli.group()
 def storage():
-    """File-storage maintenance commands (replaces the old `db` group)."""
+    pass
 
 
 @storage.command()

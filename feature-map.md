@@ -19,12 +19,16 @@ Inventory of every capability in the Zenith codebase, where it resides, and what
 | **Turn Manifest** | Turn Manifest Card | `TUI` | Summarizes changed files, executed commands, and key deliverables per turn. | Agent Loop, Scenario Renderer |
 | **Prompt Templates** | Reusable Prompt Skeletons | `Server` | Reusable prompt skeletons for system, plan, and build flows, composed per turn. | Provider Registry |
 | **Dynamic Context Injection** | Session History, Repo Map & Tool Docs | `Server` | Injects session history, repository map, and live tool documentation into the system prompt. | Session Persistence, Repository Map |
+| **Named Context Slots** | Stable Ordered Slot Registry | `Server` | Maintains session-scoped system, repository-map, plan, summary, history, and latest-user slots with fingerprints and independent revision diffs. | Context Manager, Prompt Templates |
+| **Runtime Context Capacity** | llama.cpp / OpenAI-Compatible Metadata Resolver | `Server` | Resolves the active inference context window from runtime metadata before catalog fallback. | Provider Registry, llama.cpp |
+| **Reversible Context Archive** | Compaction Prefix Archive | `Server` | Archives deleted compaction prefixes and exposes bounded retrieval without rewriting the active history. | Session JSONL, Context Retrieve Tool |
 | **Plan Generation** | Structured Plan Writer | `Server` | Captures the model's structured plan output as the session's build context. | Prompt Templates, Session Persistence |
 | **Tool Catalog** | Tool Registry & Schema Token Counter | `Server` | Registers available capabilities and measures the token cost of their schemas. | Provider Registry |
 | **Capability Discovery** | Discover Capabilities & Get Tool Definition | `Server` | The two registered tools that let the agent list and inspect tools it has not been offered. | Tool Catalog |
 | **Tool Execution** | Tool Execution Engine | `Server` | Safely executes a resolved tool call and captures its result, metadata, and duration. | Command Safety, Path Validator |
 | **Result Handling** | Output Normalization & Truncation | `Server` | Normalizes and truncates tool output to a per-tool budget before it reaches the model. | Provider Registry, Token Tracking |
-| **Command Safety** | Destructive-Command Blocker | `Server` | Hard-blocks destructive shell commands by program name and pattern. There are no permission tiers and no approval flow — a command is either blocked outright or it runs. | Tool Execution |
+| **Command Safety** | Destructive-Command Deny Backstop | `Server` | Hard-blocks destructive shell commands by program name and pattern. General mutation approval is handled by the permission middleware. | Tool Execution, Permission Manager |
+| **Permission Manager** | Session-Scoped Allow / Ask / Deny | `Server + TUI` | Requests approval for mutating tools, supports one-shot/session remember decisions, and denies or resumes through WebSocket events. | Tool Middleware, Event Bus, Option Banner |
 | **Ignore Rules Engine** | `.zenithignore` Parser | `Server` | Treats ignored paths as nonexistent across read, write, edit, delete and patch; a refused mutation names the ignore rule rather than reporting a missing file. | Tool Execution |
 | **Auto-Linting** | Post-Mutation Linter Middleware | `Server` | Automatically runs configured linters on changed files and feeds errors back to the agent. | Tool Execution |
 | **Bash Tool** | Command Runner & Shell Session | `Server` | Executes shell commands in a managed process with timeout and output capture. | Command Safety, Background Jobs |
@@ -41,6 +45,7 @@ Inventory of every capability in the Zenith codebase, where it resides, and what
 | **Directory Listing Tool** | Filesystem Explorer | `Server` | Traverses directory trees with depth control and formatting. | Workspace Search |
 | **Web Tools** | Web Search & Web Fetch | `Server` | Queries search engines and fetches pages into readable markdown. Every request, cache hits included, passes the SSRF guard first. | WebSocket Server, Ignore Rules Engine |
 | **Todo Tool** | Tool Handler & State Manager | `Server` | Manages agent todo items, active task status, and completion state. A board's lifetime is the request, not the session, so a new turn starts clean. | Session Status |
+| **Context Retrieve Tool** | Reversible Archive Query | `Server` | Retrieves bounded excerpts from archived compaction prefixes for the active session. | Compaction Archive, Session Store |
 | **Tool Trace UI** | Tool Trace & Step Card | `TUI` | Renders tool execution steps, statuses, and expandable logs for any tool. | Tool Execution, Scenario Renderer |
 | **Bash Tool UI** | Command Step Card | `TUI` | Renders shell command cards with exit codes and an output drawer. | Bash Tool, Terminal Markdown |
 | **File Diff UI** | File Diff Block | `TUI` | Renders syntax-highlighted unified diffs of file creations and modifications. | File Edit Tool, Terminal Markdown |

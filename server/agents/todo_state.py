@@ -1,17 +1,6 @@
-"""Session-scoped todo checklist (simple store, no lifecycle state machine).
-
-Provides a per-session in-memory todo list that the ``TodoTool`` reads and
-writes.  The store is keyed by ``session_id`` and lives in-process for the
-lifetime of the server.  Each mutation returns a snapshot so callers can
-persist it into session metadata or emit a ``todo_board`` event without a
-second read.
-
-Design follows opencode's todowrite: a plain checklist the model writes and
-reads — no lifecycle phases, no approval gates, no dependency graph.
-"""
-
 from __future__ import annotations
 
+import builtins
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,13 +8,6 @@ from typing import Any
 _TODO_STATUSES = ("pending", "in_progress", "completed", "blocked", "cancelled")
 _PRIORITIES = ("low", "medium", "high")
 
-# What counts as "still open work". Defined once here because the nudge path and
-# the completion path previously carried their own tuples and disagreed about
-# `blocked`: the nudge ignored it while completion counted it, so a fully blocked
-# board got neither a nudge nor a clean completion.
-#
-# `blocked` IS active — work that cannot proceed is unfinished work. Callers that
-# want only actionable items pass include_blocked=False.
 ACTIVE_TODO_STATUSES: frozenset[str] = frozenset({"pending", "in_progress"})
 ACTIONABLE_TODO_STATUSES: frozenset[str] = ACTIVE_TODO_STATUSES | {"blocked"}
 
@@ -39,7 +21,6 @@ _TODO_STATUS_MARKERS = {
 
 
 def normalize_status(status: str | None) -> str:
-    """Normalize user- or model-provided status into canonical TodoStatus."""
     s = str(status or "").strip().lower().replace("-", "_").replace(" ", "_")
     if s in ("todo", "pending", "open", "queued", "not_started"):
         return "pending"
@@ -55,7 +36,6 @@ def normalize_status(status: str | None) -> str:
 
 
 def render_todo_markdown(entries: list[dict] | list[TodoEntry]) -> str:
-    """Render structured todos into the canonical ``todo.md`` artifact."""
     lines = ["# Todos", ""]
     for entry in entries:
         data = entry.to_dict() if isinstance(entry, TodoEntry) else entry
@@ -114,7 +94,6 @@ class TodoState:
         self._next_id = 1
 
     def reset(self) -> None:
-        """Clear all entries (used by ``write`` action to replace the board)."""
         self._entries.clear()
         self._next_id = 1
 
@@ -187,32 +166,20 @@ class TodoState:
     def get(self, task_id: str) -> TodoEntry | None:
         return self._entries.get(task_id)
 
-    def list(self) -> list[TodoEntry]:
+    def list(self) -> builtins.list[TodoEntry]:
         return sorted(self._entries.values(), key=lambda e: e.order)
 
-    def active(self, *, include_blocked: bool = True) -> list[TodoEntry]:
-        """Entries still representing open work, in board order.
-
-        One definition of "active" for every caller. ``include_blocked`` is True
-        by default because a blocked task is unfinished work: excluding it from
-        completion reporting is what previously let a fully blocked board report
-        as finished.
-        """
+    def active(self, *, include_blocked: bool = True) -> builtins.list[TodoEntry]:
         statuses = ACTIONABLE_TODO_STATUSES if include_blocked else ACTIVE_TODO_STATUSES
         return [e for e in self.list() if e.status in statuses]
 
     def has_active(self, *, include_blocked: bool = True) -> bool:
         return bool(self.active(include_blocked=include_blocked))
 
-    def is_resolved(self) -> bool:
-        """True when nothing on the board is outstanding."""
-        return not self.active()
-
-    def snapshot(self) -> list[dict[str, Any]]:
+    def snapshot(self) -> builtins.list[dict[str, Any]]:
         return [e.to_dict() for e in self.list()]
 
-    def hydrate(self, entries: list[dict[str, Any]]) -> None:
-        """Replace in-memory state from a persisted snapshot."""
+    def hydrate(self, entries: builtins.list[dict[str, Any]]) -> None:
         self._entries.clear()
         self._next_id = 1
         for data in entries or []:
@@ -222,13 +189,11 @@ class TodoState:
             self._next_id = max(self._next_id, idx + 1)
 
 
-
 _STORE: dict[str, TodoState] = {}
 _LOCK = threading.Lock()
 
 
 def get_todo_state(session_id: str) -> TodoState:
-    """Return the session-scoped store, creating it if absent."""
     if not session_id:
         return _SESSIONLESS_TODO
     with _LOCK:
@@ -240,25 +205,12 @@ def get_todo_state(session_id: str) -> TodoState:
 
 
 def reset_todo_state(session_id: str) -> None:
-    """Clear the session board at turn entry.
-
-    The board's lifetime is the request's, not the session's. Without this, a
-    finished checklist from the previous request is still on the board when the
-    next one starts: the nudge logic reads it as outstanding work, the client
-    re-pins it above the composer, and both surfaces claim the new request is
-    carrying someone else's work.
-
-    A session that genuinely spans requests re-establishes its checklist with an
-    explicit ``todo`` call. Carry-over must be asked for, never inferred.
-    """
     if not session_id:
         return
     with _LOCK:
         state = _STORE.get(session_id)
         if state is not None:
             state.reset()
-
-
 
 
 _SESSIONLESS_TODO = TodoState("__sessionless__")

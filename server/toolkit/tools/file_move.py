@@ -1,16 +1,3 @@
-"""``file_move`` and ``file_copy`` — first-class path relocation.
-
-A rename reachable only through ``apply_patch`` is a rename nobody uses. It
-required a ``*** Update File`` hunk containing a context line that changed
-nothing, which is undocumented, and it had no guard against a destination that
-already existed — so a "rename" onto an occupied path silently destroyed the
-file that was there. Both problems are why a model reaching for ``mv`` was not
-being unreasonable, and the shell was the only honest option available.
-
-These tools make the operation explicit, refuse to clobber, carry the same
-optimistic-concurrency guard as the other mutators, and report a receipt that
-names both paths.
-"""
 
 from __future__ import annotations
 
@@ -38,7 +25,6 @@ from .file_stat import _content_hash
 def _resolve_pair(
     params: dict[str, Any], workspace_root: str
 ) -> tuple[str, str, Path, Path, str | None]:
-    """Validate the source and destination. Returns an error string on refusal."""
     source = params.get("path") or params.get("from") or params.get("source") or ""
     dest = params.get("to") or params.get("dest") or params.get("destination") or ""
     if not source:
@@ -67,7 +53,7 @@ class _RelocationTool(BaseTool):
     _verb = "Moved"
     _gerund = "move"
 
-    def _apply(self, source: Path, dest: Path) -> None:  # pragma: no cover - abstract
+    def _apply(self, source: Path, dest: Path) -> None:
         raise NotImplementedError
 
     async def execute(self, params: dict[str, Any], workspace_root: str) -> ToolResult:
@@ -93,9 +79,6 @@ class _RelocationTool(BaseTool):
                 metadata={"path": str(src_resolved), "to": dest, "noop": True},
             )
         if dst_resolved.exists():
-            # Refuse rather than destroy. Codex does the same for a patch move;
-            # silently replacing a file the model never looked at is how work
-            # disappears without anyone noticing.
             return ToolResult(
                 success=False,
                 error=(
@@ -132,9 +115,6 @@ class _RelocationTool(BaseTool):
             else "source is unchanged"
         )
         if session_id:
-            # A relocation changes two paths, so both are journalled: the
-            # destination is written and the source removed. Recording only one
-            # would make revert leave a stray file or restore a deleted one.
             if self.name == "file_move":
                 JOURNAL.record(
                     session_id,

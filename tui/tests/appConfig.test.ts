@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { appConfig } from '../src/config/appConfig';
-import { readEnvironment } from '../src/config/environment';
+import { ZENITH_BACKEND_URL, ZENITH_WS_PATH } from '../src/config/environment';
 
-const env = readEnvironment();
-
-const backendUrl = env.ZENITH_BACKEND_URL.replace(/\/+$/, '');
-const wsPath = env.ZENITH_WS_PATH;
+const backendUrl = ZENITH_BACKEND_URL.replace(/\/+$/, '');
+const wsPath = ZENITH_WS_PATH;
 
 describe('appConfig', () => {
   it('resolves the REST backend URL from environment with the trailing slash removed', () => {

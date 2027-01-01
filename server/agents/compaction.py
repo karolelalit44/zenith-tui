@@ -6,19 +6,11 @@ from dataclasses import dataclass
 from server.config.constants import (
     ANSI_RE,
     CHARS_PER_TOKEN,
-    COMPACTION_KEEP_TAIL,
     MAX_TOOL_OUTPUT_BASELINE,
 )
 
 logger = logging.getLogger(__name__)
 
-# Tool results whose payload is the *content* of the task rather than a
-# bookkeeping summary. Compaction may trim these but must never replace them with
-# a one-line digest: a file's text and the task state are the two things the
-# model cannot reconstruct. Membership is decided from the structured
-# ``tool_name`` tag the agent loop stamps on every tool message — never from the
-# human-readable ``[Tool: ...]`` prefix, which is display text and may be
-# reworded at any time.
 PRESERVE_ON_COMPACT: frozenset[str] = frozenset({"file_read", "todo"})
 
 
@@ -150,16 +142,6 @@ def _group_start(history, i: int) -> int:
     return j
 
 
-def _find_compaction_cut(history, keep_tail: int = COMPACTION_KEEP_TAIL) -> int:
-    """Oldest message index to keep when compacting, never splitting a tool exchange."""
-    if len(history) <= keep_tail:
-        return 0
-    cut = len(history) - keep_tail
-    while cut > 0 and history[cut - 1].role == "assistant":
-        cut -= 1
-    return cut
-
-
 def _find_compaction_cut_budgeted(history, keep_tokens: int, count_fn) -> int:
     """Oldest message index to keep so the recent tail fits ``keep_tokens``.
 
@@ -203,15 +185,11 @@ def prune_inflight_messages(
     if not messages:
         return ([], stats)
 
-    # Find indices of all tool output messages
     tool_indices: list[int] = []
     for i, msg in enumerate(messages):
         if is_tool_message(msg):
             tool_indices.append(i)
 
-    # Protect the latest `keep_latest_tools`. The `[:-keep]` slice collapses to
-    # empty when keep == 0, which would protect every result rather than none, so
-    # 0 is special-cased: it means "prune them all".
     to_prune_indices = (
         set(tool_indices[: len(tool_indices) - keep_latest_tools])
         if keep_latest_tools

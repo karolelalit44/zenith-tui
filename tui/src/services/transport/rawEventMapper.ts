@@ -26,24 +26,9 @@ import type {
   TurnManifestEvent,
 } from '../../types/scenario';
 
-/**
- * Shared mapping from the raw JSON-RPC wire event (kind + data) to a typed
- * ScenarioEvent. Used by BOTH the live backend stream and the local JSON
- * fixture playback, so a replayed fixture renders byte-for-byte like real
- * model output.
- */
-
 let idCounter = 0;
 export const uid = () => `evt_${Date.now()}_${++idCounter}`;
 
-/**
- * Map the raw `success.tokenInfo` payload to the typed TokenInfo.
- *
- * Only finite numbers are accepted for the run/API telemetry fields and the
- * fields are omitted entirely when absent from the wire — legacy SUCCESS
- * events that predate `runTotal`/`windowEstimated` map to the exact same
- * shape they always did, with safe defaults for the required fields.
- */
 function mapTokenInfo(value: unknown): TokenInfo | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const ti = value as Record<string, unknown>;
@@ -53,14 +38,11 @@ function mapTokenInfo(value: unknown): TokenInfo | undefined {
   const runPrompt = finiteNumber(ti.runPrompt);
   const runCompletion = finiteNumber(ti.runCompletion);
   return {
-    // Context occupancy (composed messages) — drives the context gauge.
     used: Number(ti.used) || 0,
     remaining: Number(ti.remaining) || 0,
     total: Number(ti.total) || 0,
     percent: Number(ti.percent) || 0,
-    // True when cumulative provider usage was unavailable (char-based estimate).
     estimated: ti.estimated === true,
-    // Window/telemetry fields are optional: include only when actually present.
     ...(ti.windowEstimated === true ? { windowEstimated: true } : {}),
     ...(runTotal !== undefined ? { runTotal } : {}),
     ...(runPrompt !== undefined ? { runPrompt } : {}),
@@ -118,11 +100,6 @@ const SESSION_STATUS_LABELS: Record<string, string> = {
   session_status: 'Session status',
 };
 
-/**
- * Map a backend session lifecycle event into a lightweight status line. These
- * are operational signals (dim status lines), never cards. The message is
- * derived from kind + the fields the backend actually sent — never invented.
- */
 export function mapSessionInfoEvent(
   kind: string,
   d: Record<string, unknown>,
@@ -199,11 +176,6 @@ function _stringList(value: unknown, cap: number): string[] | undefined {
   return items.length > 0 ? items.slice(0, cap) : undefined;
 }
 
-/**
- * Parse the backend's authoritative SessionRunState snapshot into the typed
- * shape. Only recognized fields are accepted and every field stays optional:
- * nothing is fabricated for wire payloads the backend did not produce.
- */
 function mapRunState(value: unknown): RunStateSnapshot | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const rs = value as Record<string, unknown>;
@@ -357,6 +329,16 @@ export function mapRawEvent(kind: string, data: Record<string, unknown> | undefi
         id,
         message: String(d.message || ''),
         code: d.code ? String(d.code) : undefined,
+      };
+
+    case 'permission_request':
+      return {
+        kind: 'permission_request',
+        id,
+        requestId: String(d.request_id || d.requestId || ''),
+        sessionId: String(d.session_id || d.sessionId || ''),
+        tool: String(d.tool_name || d.tool || ''),
+        params: d.params && typeof d.params === 'object' ? (d.params as Record<string, unknown>) : {},
       };
 
     case 'success':
@@ -580,7 +562,6 @@ export function mapRawEvent(kind: string, data: Record<string, unknown> | undefi
     case 'context_updated': {
       const ctx = mapContextUpdatedEvent(d, id);
       if (ctx) return ctx;
-      // Payload was not a usable occupancy snapshot — degrade gracefully.
       return UnknownEvent(kind, id);
     }
 

@@ -10,7 +10,6 @@ _DEFAULT_MAX_DOCUMENTS = 20
 
 @dataclass
 class CachedDocument:
-    """Cached representation of a fetched web document."""
 
     url: str
     ref_id: str
@@ -30,11 +29,6 @@ class CachedDocument:
 
 
 class WebDocumentCache:
-    """Session-scoped LRU cache for fetched web documents and search result references.
-
-    Enables line-slicing and in-page pattern search without re-fetching pages
-    from the network.
-    """
 
     def __init__(self, max_documents: int = _DEFAULT_MAX_DOCUMENTS) -> None:
         self.max_documents = max_documents
@@ -50,7 +44,6 @@ class WebDocumentCache:
         )
 
     def register_ref(self, url: str) -> str:
-        """Assign or retrieve a reference token (e.g. 'ref_doc_1') for a URL."""
         norm = self._normalize_url(url)
         if norm in self._url_to_ref:
             return self._url_to_ref[norm]
@@ -61,7 +54,6 @@ class WebDocumentCache:
         return ref_id
 
     def resolve_url(self, query: str) -> str:
-        """Resolve a URL or reference token (ref_doc_N, doc_N, [ref: doc_N]) to a canonical URL."""
         clean = query.strip()
         if clean.startswith("[ref:") and clean.endswith("]"):
             clean = clean[5:-1].strip()
@@ -115,7 +107,6 @@ class WebDocumentCache:
         return doc
 
     def clear(self) -> None:
-        """Clear all cached entries and reference tokens."""
         self._cache.clear()
         self._ref_to_url.clear()
         self._url_to_ref.clear()
@@ -126,5 +117,4 @@ _GLOBAL_WEB_CACHE = WebDocumentCache()
 
 
 def get_web_cache() -> WebDocumentCache:
-    """Return the global session web document cache."""
     return _GLOBAL_WEB_CACHE

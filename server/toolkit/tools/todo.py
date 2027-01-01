@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any
+from typing import Any, ClassVar
 
 from server.agents.todo_state import TodoEntry, get_todo_state, normalize_status
 from server.config.constants import (
@@ -34,7 +34,6 @@ _PRIORITY_ENUM = ["low", "medium", "high"]
 
 
 def _todo_item_dict(entry: TodoEntry) -> dict:
-    """Shape a TodoEntry into the frontend ``TodoItem`` contract."""
     return {
         "id": entry.id,
         "title": entry.title,
@@ -50,10 +49,6 @@ def _todo_item_dict(entry: TodoEntry) -> dict:
 
 
 def _map_status(status: str) -> str:
-    """Map internal status to the frontend ``TodoStatus`` vocabulary.
-
-    Frontend: ``todo | in_progress | blocked | done | cancelled``.
-    """
     norm = normalize_status(status)
     return {
         "pending": "todo",
@@ -75,7 +70,7 @@ class TodoTool(BaseTool):
     )
     capability_id = "task_tracking"
     requires_mode = None
-    modes = (PLAN_MODE, BUILD_MODE)
+    modes: ClassVar[list[str]] = [PLAN_MODE, BUILD_MODE]
     read_only = False
     concurrency_group = CONCURRENCY_GROUP_WORKSPACE_MUTATION
     domains = (TOOL_DOMAIN_TASK,)

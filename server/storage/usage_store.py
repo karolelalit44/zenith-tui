@@ -1,10 +1,3 @@
-"""File-backed per-session token usage records.
-
-Replaces the usage half of ``TokenUsageRepository`` (token_usage /
-pricing tables). Per-session rows live in ``sessions/<id>.usage.jsonl``.
-Pricing resolves from ``zenith_catalog.json`` directly, so the separate
-pricing table/seed step disappears (decision D15).
-"""
 
 from __future__ import annotations
 
@@ -26,7 +19,6 @@ class FileTokenUsageRepository:
         self._price_cache: dict[str, dict] | None = None
         self._price_cache_stamp: int | None = None
 
-    # ── pricing ───────────────────────────────────────────────────────
     def _catalog_stamp(self) -> int | None:
         try:
             return self.home.catalog_path.stat().st_mtime_ns
@@ -61,7 +53,6 @@ class FileTokenUsageRepository:
                 return val
         return dict(_ZERO_PRICE)
 
-    # ── recording ─────────────────────────────────────────────────────
     async def record(
         self,
         session_id: str,
@@ -116,13 +107,15 @@ class FileTokenUsageRepository:
             "context_occupancy": context_occupancy,
         }
         async with self.home.lock:
+            path = locate(self.home, session_id)
+            if path is None:
+                raise ValueError(f"Session {session_id} not found")
             append_jsonl_sync(
-                locate(self.home, session_id),  # type: ignore[arg-type]
+                path,
                 {"t": "usage", **line},
             )
         return record_id
 
-    # ── aggregation ───────────────────────────────────────────────────
     def _iter_all(self, since: str | None = None, until: str | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for path in iter_session_files(self.home):
@@ -218,32 +211,3 @@ class FileTokenUsageRepository:
         result.sort(key=lambda r: float(r["total_cost"]), reverse=True)
         return result
 
-    def _usage_rows_sync(self, session_id: str) -> list[dict]:
-        path = locate(self.home, session_id)
-        if path is None:
-            return []
-        return [dict(r) for r in read_jsonl(path) if r.get("t") == "usage"]
-
-    async def get_per_step_stats(self, session_id: str) -> list[dict]:
-        all_rows = await asyncio.to_thread(self._usage_rows_sync, session_id)
-        rows = [r for r in all_rows if int(r.get("step_index", -1)) >= 0]
-        rows.sort(key=lambda r: int(r.get("step_index", 0)))
-        return rows
-
-    async def get_efficiency(self, session_id: str) -> dict:
-        rows = await asyncio.to_thread(self._usage_rows_sync, session_id)
-        total_consumed = int(sum(float(r.get("total_tokens", 0) or 0) for r in rows))
-        total_cost = sum(float(r.get("cost_usd", 0) or 0) for r in rows)
-        finals = [r for r in rows if r.get("step_index") == -1]
-        final_context = 0
-        if finals:
-            last = max(finals, key=lambda r: str(r.get("created_at", "")))
-            final_context = int(last.get("context_occupancy") or last.get("total_tokens") or 0)
-        return {
-            "total_tokens_consumed": total_consumed,
-            "total_cost_usd": total_cost,
-            "final_context_used": final_context,
-            "average_context_utilization": round(final_context / total_consumed, 4)
-            if total_consumed > 0
-            else 0.0,
-        }

@@ -153,45 +153,4 @@ class AgentCancelledError(AgentError):
         self.code = "AGENT_CANCELLED"
 
 
-class PersistenceError(ZenithError):
-    def __init__(
-        self,
-        message: str,
-        operation: str = "",
-        table: str = "",
-        recoverable: bool = True,
-        cause: Exception | None = None,
-    ):
-        super().__init__(message, code="PERSISTENCE_ERROR", recoverable=recoverable, cause=cause)
-        self.operation = operation
-        self.table = table
 
-
-class PersistenceOperationError(PersistenceError):
-    def __init__(
-        self,
-        message: str = "Database operation failed",
-        operation: str = "",
-        table: str = "",
-        cause: Exception | None = None,
-    ):
-        super().__init__(message, operation=operation, table=table, recoverable=True, cause=cause)
-        self.code = "PERSISTENCE_OPERATION"
-
-
-class PersistenceIntegrityError(PersistenceError):
-    def __init__(
-        self,
-        message: str = "Database integrity constraint violated",
-        operation: str = "",
-        table: str = "",
-        cause: Exception | None = None,
-    ):
-        super().__init__(message, operation=operation, table=table, recoverable=False, cause=cause)
-        self.code = "PERSISTENCE_INTEGRITY"
-
-
-class MigrationError(PersistenceError):
-    def __init__(self, message: str = "Database migration failed", cause: Exception | None = None):
-        super().__init__(message, operation="migrate", recoverable=False, cause=cause)
-        self.code = "MIGRATION_ERROR"

@@ -55,10 +55,6 @@ const FormattedInlineText: React.FC<{ text: string }> = ({ text }) => {
   const { theme } = useTheme();
   const tokens = parseInlineTokens(text);
 
-  // Render inline tokens as a single flat <Text wrap="wrap"> node.
-  // All children must be plain <Text> siblings — no nesting — so Ink can
-  // compute a single contiguous ANSI string and wrap it cleanly without
-  // emitting partial escape sequences at line boundaries.
   return (
     <Text wrap="wrap">
       {tokens.map((t, i) => {
@@ -93,7 +89,6 @@ const FormattedInlineText: React.FC<{ text: string }> = ({ text }) => {
   );
 };
 
-/** Renders a highlighted code line using the theme-driven segment API. */
 const CodeText: React.FC<{ text: string; lang?: string }> = ({ text, lang }) => {
   const { theme } = useTheme();
   const segments = highlightCode(text, theme, lang?.trim() ? lang.toLowerCase() : undefined);
@@ -113,18 +108,14 @@ interface TableBlock {
   rows: string[][];
 }
 
-/** Remove markdown inline markers so table cells render as clean monospace text. */
 function stripInlineMarkdown(text: string): string {
-  return (
-    text
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/\*([^*]+)\*/g, '$1')
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      // Autolink form: render the URL, not the angle brackets.
-      .replace(/<((?:https?|mailto):[^>\s]+)>/g, '$1')
-  );
+  return text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/<((?:https?|mailto):[^>\s]+)>/g, '$1');
 }
 
 function parseTable(lines: string[]): TableBlock | null {
@@ -160,10 +151,6 @@ function statusGlyph(value: string): { glyph: string; colorKind: 'success' | 'mu
   return { glyph: '·', colorKind: 'muted' };
 }
 
-/**
- * Wraps cell text into lines that fit within the specified column width.
- * Splits on whitespace where possible; breaks long words that exceed width.
- */
 function wrapCellText(text: string, width: number): string[] {
   if (width <= 0) return [''];
   if (!text) return [''];
@@ -187,7 +174,6 @@ function wrapCellText(text: string, width: number): string[] {
     for (const word of words) {
       if (!word) continue;
 
-      // If word itself is longer than width, chunk it
       if (word.length > width) {
         if (currentLine) {
           allLines.push(currentLine);
@@ -220,11 +206,6 @@ function wrapCellText(text: string, width: number): string[] {
   return allLines.length > 0 ? allLines : [''];
 }
 
-/**
- * Computes optimal column widths given terminal constraints.
- * Ensures columns that fit within their fair share only consume what they need,
- * allowing wider columns to utilize the remaining available width.
- */
 function computeColWidths(headers: string[], rows: string[][], availCellWidth: number): number[] {
   const numCols = headers.length || 1;
   const MIN_COL_WIDTH = Math.max(1, Math.min(3, Math.floor(Math.max(1, availCellWidth) / numCols)));
@@ -313,7 +294,6 @@ const MarkdownTableRenderer: React.FC<{ table: TableBlock }> = ({ table }) => {
   while (headers.length < numCols) headers.push('');
 
   const maxTableWidth = computeContentWidth(columns || process.stdout.columns || 80, TABLE_WIDTH_INSET);
-  // Account for table borders: "│ " (2) + " │ " (3 * (numCols - 1)) + " │" (2) = 4 + 3*(numCols - 1)
   const overhead = 4 + 3 * (numCols - 1);
   const minBorderedWidth = overhead + numCols;
 
@@ -347,9 +327,7 @@ const MarkdownTableRenderer: React.FC<{ table: TableBlock }> = ({ table }) => {
                     {left}
                   </Text>
                 </Box>
-                {/* The glyph is an affordance, not a substitute: the model's own
-                    status word is what distinguishes "in progress" from
-                    "deferred", and both otherwise collapsed to the same dot. */}
+                {}
                 {right ? (
                   <Text color={color} wrap="truncate-end">
                     {' · '}
@@ -449,7 +427,6 @@ export const TerminalMarkdown: React.FC<TerminalMarkdownProps> = ({
   const { theme } = useTheme();
   const { columns } = useTerminalDimensions();
   const termCols = columns || process.stdout.columns || 80;
-  // Horizontal rules span the content column (App paddingX + widget inset).
   const hrWidth = computeContentWidth(termCols, TABLE_WIDTH_INSET);
 
   if (!content) return null;
@@ -551,7 +528,7 @@ export const TerminalMarkdown: React.FC<TerminalMarkdownProps> = ({
             paddingX={1}
             paddingY={0}
           >
-            {/* Designer Terminal Window Header Bar */}
+            {}
             <Box flexDirection="row" alignItems="center" width="100%" flexWrap="nowrap">
               <Box flexDirection="row" alignItems="center" flexGrow={1} flexShrink={1} overflow="hidden">
                 <Text color={theme.colors.status.info} bold>
@@ -568,7 +545,7 @@ export const TerminalMarkdown: React.FC<TerminalMarkdownProps> = ({
               </Box>
             </Box>
 
-            {/* Code Body with Line Numbers & Syntax Highlighting */}
+            {}
             <Box flexDirection="column" marginTop={0}>
               {visibleLines.map((cL, cIdx) => {
                 if (lang === 'DIFF') {
@@ -790,8 +767,6 @@ export const TerminalMarkdown: React.FC<TerminalMarkdownProps> = ({
     }
 
     if (!line.trim()) {
-      // Collapse consecutive blank lines into a single spacer and drop
-      // trailing blanks so the response body never shows double-height gaps.
       let run = 0;
       while (idx + run < rawLines.length && !rawLines[idx + run].trim()) {
         run += 1;
@@ -803,10 +778,6 @@ export const TerminalMarkdown: React.FC<TerminalMarkdownProps> = ({
       continue;
     }
 
-    // Plain paragraph — render with a constrained Box so Ink's yoga layout
-    // correctly accounts for the available width before wrapping the text.
-    // This prevents the ANSI reset + continuation sequence from appearing as
-    // a stray character (e.g. `'` or backtick) at column 0 on the next line.
     blocks.push(
       <Box key={`p_${idx}`} flexDirection="row" width="100%">
         <Box flexShrink={1} flexGrow={1} overflow="hidden">

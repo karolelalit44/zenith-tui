@@ -8,11 +8,6 @@ interface SessionStatusLineProps {
   event: SessionInfoEvent | ContextUpdatedEvent | TokenUsageRecordedEvent;
 }
 
-/**
- * Operational session/context/token status line. These are backend housekeeping
- * signals (session transitions, context occupancy snapshots, provider-billed
- * token rows), rendered as single dim status rows — never prominent cards.
- */
 export const SessionStatusLine: React.FC<SessionStatusLineProps> = React.memo(({ event }) => {
   const { theme } = useTheme();
 

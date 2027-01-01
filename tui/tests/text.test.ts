@@ -56,4 +56,3 @@ describe('isDegenerateMessage', () => {
     expect(isDegenerateMessage('Here is the report you requested.')).toBe(false);
   });
 });
-

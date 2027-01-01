@@ -11,12 +11,14 @@ import re
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 from server.config.constants import (
     ANSI_RE,
     DEFAULT_CONTEXT_WINDOW,
     MAX_OUTPUT_TOKENS_CLAMP,
     REQUEST_THROTTLE_JITTER,
+    default_max_tokens_for_context,
 )
 from server.config.environment import (
     ZENITH_MAX_TOKENS,
@@ -31,6 +33,7 @@ from server.logging_config import log_model_payload
 from server.storage import load_catalog
 
 from .base import BaseProvider, model_capabilities_from_catalog
+from .runtime_context import get_runtime_context_window
 from .token_counter import TokenCounter
 
 logger = logging.getLogger(__name__)
@@ -83,44 +86,79 @@ def _normalize_count(value) -> int:
         return 0
 
 
-def _extract_cached_tokens(usage) -> int:
+def _lookup_field(obj: Any, keys: tuple[str, ...]) -> Any:
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        for k in keys:
+            v = obj.get(k)
+            if v:
+                return v
+    else:
+        for k in keys:
+            v = getattr(obj, k, None)
+            if v:
+                return v
+    return None
+
+
+_CACHE_TOKEN_KEYS = ("cached_tokens", "cached_content_token_count", "cachedContentTokenCount")
+
+
+def _extract_cached_tokens(usage: Any) -> int:
     if usage is None:
         return 0
+    details = _lookup_field(usage, ("prompt_tokens_details", "promptTokensDetails"))
+    cached = _lookup_field(details, _CACHE_TOKEN_KEYS) or _lookup_field(usage, _CACHE_TOKEN_KEYS)
+    return _normalize_count(cached)
 
-    details = getattr(usage, "prompt_tokens_details", None)
-    if isinstance(details, dict):
-        for key in ("cached_tokens", "cached_content_token_count", "cachedContentTokenCount"):
-            value = details.get(key)
-            if value:
-                return _normalize_count(value)
-    elif details is not None:
-        for attr in ("cached_tokens", "cached_content_token_count", "cachedContentTokenCount"):
-            value = getattr(details, attr, None)
-            if value:
-                return _normalize_count(value)
 
-    if isinstance(usage, dict):
-        for key in ("cached_tokens", "cached_content_token_count", "cachedContentTokenCount"):
-            value = usage.get(key)
-            if value:
-                return _normalize_count(value)
-        details = usage.get("prompt_tokens_details") or usage.get("promptTokensDetails")
-        if isinstance(details, dict):
-            for key in ("cached_tokens", "cached_content_token_count", "cachedContentTokenCount"):
-                value = details.get(key)
-                if value:
-                    return _normalize_count(value)
-        elif details is not None:
-            for attr in ("cached_tokens", "cached_content_token_count", "cachedContentTokenCount"):
-                value = getattr(details, attr, None)
-                if value:
-                    return _normalize_count(value)
-    else:
-        for attr in ("cached_content_token_count", "cachedContentTokenCount", "cached_tokens"):
-            value = getattr(usage, attr, None)
-            if value:
-                return _normalize_count(value)
-    return 0
+def _build_usage_payload(usage: Any, response: Any = None) -> dict:
+    payload: dict[str, Any] = {
+        "prompt_tokens": getattr(usage, "prompt_tokens", 0) or 0,
+        "completion_tokens": getattr(usage, "completion_tokens", 0) or 0,
+        "total_tokens": getattr(usage, "total_tokens", 0) or 0,
+        "cached_tokens": _extract_cached_tokens(usage),
+    }
+    cache_creation = getattr(usage, "cache_creation_input_tokens", None)
+    if cache_creation:
+        payload["cache_creation_tokens"] = cache_creation
+    if response is not None:
+        or_cost = _extract_openrouter_cost(response)
+        if or_cost is not None:
+            payload["_override_cost"] = or_cost
+    return payload
+
+
+def _serialize_tool_calls(tool_calls: Any) -> list[dict]:
+    if not tool_calls:
+        return []
+    return [
+        {
+            "id": tc.id,
+            "type": "function",
+            "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+        }
+        for tc in tool_calls
+    ]
+
+
+def _accumulate_tool_call_deltas(accumulated: dict[int, dict], tool_calls: Any) -> None:
+    for tc_delta in tool_calls:
+        idx = getattr(tc_delta, "index", 0)
+        tc = accumulated.setdefault(
+            idx,
+            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+        )
+        tc_id = getattr(tc_delta, "id", None)
+        if tc_id:
+            tc["id"] = tc_id
+        fn = getattr(tc_delta, "function", None)
+        if fn is not None:
+            if getattr(fn, "name", None):
+                tc["function"]["name"] = fn.name
+            if getattr(fn, "arguments", None):
+                tc["function"]["arguments"] += fn.arguments
 
 
 def _get_catalog() -> dict:
@@ -139,22 +177,11 @@ def _to_litellm_model(prefix: str, model_id: str) -> str:
 
 
 def is_gemini_3_plus(model_id: str) -> bool:
-    """Gemini 3+ deprecates temperature/top_p/top_k sampling controls.
-
-    LiteLLM emits a DeprecationWarning for these and Google plans removal. We
-    drop the params for Gemini 3+ and steer output style through the system
-    prompt instead (see ``build_system_prompt`` in server/agents/prompts.py).
-
-    Matching is name-based (``gemini-3``, ``gemini-3.5-flash-lite``, etc.) so
-    the rule holds even when a provider catalog forgets to advertise the
-    ``supports_temperature`` capability.
-    """
+    """Gemini 3+ deprecates temperature/top_p/top_k sampling controls."""
     if not model_id:
         return False
     match = re.match(r"gemini-(\d+)(?:\.(\d+))?", model_id.lower())
-    if not match:
-        return False
-    return int(match.group(1)) >= 3
+    return bool(match and int(match.group(1)) >= 3)
 
 
 def _set_api_key(provider_name: str, api_key: str | None) -> None:
@@ -164,20 +191,6 @@ def _set_api_key(provider_name: str, api_key: str | None) -> None:
     for env_var in entry.get("env_keys") or []:
         os.environ[env_var] = api_key
 
-
-def prewarm_litellm() -> None:
-    """Pre-load the LiteLLM runtime at application startup.
-
-    ``import litellm`` pulls in a heavy first-party chain (OpenAI/Anthropic/
-    Google GenAI/Boto3/Azure SDKs). Doing it lazily inside
-    ``LLMProvider.__init__`` blocks the first provider instantiation with ~11s
-    of dead air and no feedback. Call once during lifespan startup so the
-    subsequent imports resolve from ``sys.modules``."""
-    start = time.monotonic()
-    import litellm  # noqa: F401
-
-    elapsed_ms = (time.monotonic() - start) * 1000
-    logger.info("AI provider runtime pre-warmed in %.0fms", elapsed_ms)
 
 
 def _unwrap_bytes_literal(text: str) -> str:
@@ -301,8 +314,7 @@ def _classify_provider_error(exc: Exception, provider_name: str) -> ProviderErro
         if resp is not None:
             status_code = getattr(resp, "status_code", None)
     try:
-        if status_code is not None:
-            status_code = int(status_code)
+        status_code = int(status_code) if status_code is not None else None
     except (TypeError, ValueError):
         status_code = None
 
@@ -310,118 +322,78 @@ def _classify_provider_error(exc: Exception, provider_name: str) -> ProviderErro
     clean = _extract_clean_message(exc)
     retry_after = _extract_retry_after(exc)
     is_quota_exhausted = any(q in msg for q in _QUOTA_EXHAUSTED_KEYWORDS)
+
+    def _auth_err() -> AuthenticationError:
+        return AuthenticationError(
+            f"Authentication failed for provider '{provider_name}': {clean}\nTip: Check your API key is set correctly in settings.",
+            provider=provider_name,
+        )
+
+    def _rate_err() -> RateLimitError:
+        return RateLimitError(
+            f"Rate limited by provider '{provider_name}': {clean}",
+            provider=provider_name,
+            retry_after=retry_after,
+            recoverable=not is_quota_exhausted,
+        )
+
+    def _timeout_err() -> TimeoutError:
+        return TimeoutError(
+            f"Timeout from provider '{provider_name}': {clean}", provider=provider_name
+        )
+
+    def _ctx_err(prefixed: bool = True) -> ProviderError:
+        text = f"Context window exceeded for provider '{provider_name}': {clean}" if prefixed else clean
+        return ProviderError(
+            text, provider=provider_name, code="CONTEXT_EXCEEDED", recoverable=True
+        )
+
     try:
         import litellm
 
         if isinstance(exc, litellm.ContextWindowExceededError):
-            return ProviderError(
-                f"Context window exceeded for provider '{provider_name}': {clean}",
-                provider=provider_name,
-                code="CONTEXT_EXCEEDED",
-                recoverable=True,
-            )
+            return _ctx_err()
         if isinstance(exc, litellm.RateLimitError):
-            return RateLimitError(
-                f"Rate limited by provider '{provider_name}': {clean}",
-                provider=provider_name,
-                retry_after=retry_after,
-                recoverable=not is_quota_exhausted,
-            )
+            return _rate_err()
         if isinstance(exc, litellm.AuthenticationError):
-            return AuthenticationError(
-                f"Authentication failed for provider '{provider_name}': {clean}\nTip: Check your API key is set correctly in settings.",
-                provider=provider_name,
-            )
+            return _auth_err()
         if isinstance(exc, litellm.BadRequestError):
-            if "context" in msg or "token" in msg or "length" in msg:
-                return ProviderError(
-                    clean, provider=provider_name, code="CONTEXT_EXCEEDED", recoverable=True
-                )
+            if any(k in msg for k in ("context", "token", "length")):
+                return _ctx_err(prefixed=False)
             return ProviderError(clean, provider=provider_name, code="BAD_REQUEST")
         if isinstance(exc, litellm.APITimeoutError):
-            return TimeoutError(
-                f"Timeout from provider '{provider_name}': {clean}", provider=provider_name
-            )
+            return _timeout_err()
         if isinstance(exc, litellm.APIError):
             return ProviderError(clean, provider=provider_name, code="API_ERROR", recoverable=True)
     except (ImportError, AttributeError):
         pass
 
-    if status_code in (401, 403):
-        return AuthenticationError(
-            f"Authentication failed for provider '{provider_name}': {clean}\nTip: Check your API key is set correctly in settings.",
-            provider=provider_name,
-        )
-    if status_code == 429:
-        return RateLimitError(
-            f"Rate limited by provider '{provider_name}': {clean}",
-            provider=provider_name,
-            retry_after=retry_after,
-            recoverable=not is_quota_exhausted,
-        )
-    if status_code in (408, 504):
-        return TimeoutError(
-            f"Timeout from provider '{provider_name}': {clean}", provider=provider_name
-        )
-    if status_code == 400 and ("context" in msg or "token" in msg or "length" in msg):
-        return ProviderError(
-            f"Context window exceeded for provider '{provider_name}': {clean}",
-            provider=provider_name,
-            code="CONTEXT_EXCEEDED",
-            recoverable=True,
-        )
-    if (
-        "401" in msg
-        or "unauthorized" in msg
-        or "invalid api key" in msg
-        or ("authentication" in msg)
+    if status_code in (401, 403) or any(
+        k in msg for k in ("401", "unauthorized", "invalid api key", "authentication")
     ):
-        return AuthenticationError(
-            f"Authentication failed for provider '{provider_name}': {clean}\nTip: Check your API key is set correctly in settings.",
-            provider=provider_name,
-        )
-    if "429" in msg or "rate limit" in msg or is_quota_exhausted:
-        return RateLimitError(
-            f"Rate limited by provider '{provider_name}': {clean}",
-            provider=provider_name,
-            retry_after=retry_after,
-            recoverable=not is_quota_exhausted,
-        )
-    if "timeout" in msg or "timed out" in msg:
-        return TimeoutError(
-            f"Timeout from provider '{provider_name}': {clean}", provider=provider_name
-        )
-    if (
-        "context_window" in msg
-        or "context window" in msg
-        or "maximum context" in msg
-        or ("too many tokens" in msg)
+        return _auth_err()
+    if status_code == 429 or "429" in msg or "rate limit" in msg or is_quota_exhausted:
+        return _rate_err()
+    if status_code in (408, 504) or "timeout" in msg or "timed out" in msg:
+        return _timeout_err()
+    if (status_code == 400 and any(k in msg for k in ("context", "token", "length"))) or any(
+        k in msg for k in ("context_window", "context window", "maximum context", "too many tokens")
     ):
-        return ProviderError(
-            f"Context window exceeded for provider '{provider_name}': {clean}",
-            provider=provider_name,
-            code="CONTEXT_EXCEEDED",
-            recoverable=True,
-        )
+        return _ctx_err()
     return ProviderError(clean, provider=provider_name)
 
 
-def _extract_openrouter_cost(response) -> float | None:
-    try:
-        hp = getattr(response, "_hidden_params", None) or {}
-        headers = hp.get("additional_headers", {}) or {}
-        cost_str = headers.get("x-openrouter-cost") or ""
-        if cost_str:
-            return float(cost_str)
-    except (AttributeError, TypeError, ValueError):
-        pass
-    try:
-        headers = getattr(response, "response_headers", None) or {}
-        cost_str = headers.get("x-openrouter-cost") or ""
-        if cost_str:
-            return float(cost_str)
-    except (AttributeError, TypeError, ValueError):
-        pass
+def _extract_openrouter_cost(response: Any) -> float | None:
+    for getter in (
+        lambda r: (getattr(r, "_hidden_params", None) or {}).get("additional_headers"),
+        lambda r: getattr(r, "response_headers", None),
+    ):
+        try:
+            cost_str = (getter(response) or {}).get("x-openrouter-cost") or ""
+            if cost_str:
+                return float(cost_str)
+        except (AttributeError, TypeError, ValueError):
+            pass
     return None
 
 
@@ -549,18 +521,7 @@ _CONTROL_TOKEN_NAMES = frozenset(
 
 
 def _escape_control_tokens(text: str) -> str:
-    """Defuse provider control tokens in message content.
-
-    Only a recognised ``<|name|>`` control token is rewritten. A blanket
-    ``<|`` → ``< |`` substitution also rewrites ordinary source bytes — Rust's
-    ``|x|`` closures and pipe operators, F#/Elixir's ``<|`` — and tool results
-    carry file content verbatim, so the model would then be reasoning about text
-    that differs from disk and could write the divergence back.
-
-    Real control tokens are rare enough that a scan is cheaper than the
-    correctness bug a blanket substitution causes. Text with none is returned
-    unchanged.
-    """
+    """Defuse recognized ChatML control tokens without rewriting ordinary source syntax."""
     if "<|" not in text:
         return text
     return _CONTROL_TOKEN_RE.sub(
@@ -570,18 +531,8 @@ def _escape_control_tokens(text: str) -> str:
 
 
 def _sanitize_messages_for_llm(messages: list[dict]) -> list[dict]:
-    """Strip internal Zenith metadata (e.g. 'digest', 'is_digested', 'time') before passing to LiteLLM.
-
-    Strict providers (e.g. Groq) reject chat completion messages containing unrecognized properties.
-    """
-    allowed_keys = {
-        "role",
-        "content",
-        "name",
-        "tool_calls",
-        "tool_call_id",
-        "function_call",
-    }
+    """Strip internal Zenith metadata before sending messages to upstream providers."""
+    allowed_keys = {"role", "content", "name", "tool_calls", "tool_call_id", "function_call"}
     clean: list[dict] = []
     for m in messages:
         if not isinstance(m, dict):
@@ -624,16 +575,30 @@ class LLMProvider(BaseProvider):
             max_tokens if max_tokens is not None else model_cfg["max_output_tokens"]
         )
         resolved_temperature = (
-            temperature if temperature is not None else model_cfg["default_temperature"]
+            temperature
+            if temperature is not None
+            else (0.3 if name == "local_llm" else model_cfg["default_temperature"])
         )
+        runtime_base_url = base_url or provider_entry.get("base_url")
+        runtime_context = get_runtime_context_window(runtime_base_url, resolved_model)
+        if runtime_context is not None:
+            resolved_max_tokens = min(
+                resolved_max_tokens,
+                default_max_tokens_for_context(runtime_context),
+            )
         super().__init__(name, resolved_model, resolved_max_tokens, resolved_temperature)
         self.api_key = api_key.strip() if api_key else None
         self.base_url = base_url.strip() if base_url else None
+        self.context_window = runtime_context or model_cfg["context_window"]
         self.enable_thinking = (
             enable_thinking if enable_thinking is not None else model_cfg["enable_thinking"]
         )
         self.reasoning_budget = reasoning_budget
-        self.reasoning_effort = reasoning_effort
+        self.reasoning_effort = (
+            reasoning_effort
+            if reasoning_effort is not None
+            else ("low" if name == "local_llm" else None)
+        )
         self.capabilities = model_capabilities_from_catalog(name, resolved_model)
         self.extra_params = (
             extra_params if extra_params is not None else model_cfg.get("extra_params")
@@ -679,22 +644,13 @@ class LLMProvider(BaseProvider):
             self.base_url = provider_entry.get("base_url")
         if self.base_url:
             self.base_url = self.base_url.strip().rstrip("/")
-            if self._base_url_style == "tokenrouter":
-                if "tokenrouter.co" in self.base_url and "tokenrouter.com" not in self.base_url:
-                    self.base_url = self.base_url.replace("tokenrouter.co", "tokenrouter.com")
-                if self.base_url.endswith("tokenrouter.com"):
-                    self.base_url += "/v1"
         logger.info(
-            "LLMProvider init: name=%s model=%s litellm_model=%s max_tokens=%d temperature=%.2f use_system_prompt=%s streaming=%s edit_format=%s extra_params=%s",
+            "LLMProvider init: name=%s model=%s litellm_model=%s max_tokens=%d temperature=%.2f",
             name,
             self.model,
             self._litellm_model,
             self.max_tokens,
             self.temperature,
-            self.use_system_prompt,
-            self.streaming_enabled,
-            self.edit_format,
-            self.extra_params is not None,
         )
 
     def _build_completion_kwargs(
@@ -719,6 +675,9 @@ class LLMProvider(BaseProvider):
         }
         if self.supports_temperature:
             kwargs["temperature"] = self.temperature
+        if self.name == "local_llm":
+            kwargs["top_p"] = 0.95
+            kwargs["seed"] = 1234
         if stream and self.streaming_enabled:
             kwargs["stream_options"] = {"include_usage": True}
         if self.base_url and self._base_url_style != "gemini":
@@ -740,7 +699,12 @@ class LLMProvider(BaseProvider):
                 thinking_cfg["budget_tokens"] = self.reasoning_budget
             kwargs["thinking"] = thinking_cfg
         if self.reasoning_effort:
-            kwargs["reasoning_effort"] = self.reasoning_effort
+            if self.name == "local_llm":
+                kwargs["chat_template_kwargs"] = {
+                    "reasoning_effort": self.reasoning_effort
+                }
+            else:
+                kwargs["reasoning_effort"] = self.reasoning_effort
         if self.extra_params and isinstance(self.extra_params, dict):
             for k, v in self.extra_params.items():
                 if k not in ("api_key", "api_base", "model", "messages"):
@@ -770,89 +734,166 @@ class LLMProvider(BaseProvider):
             logger.error("COMPLETE ERROR model=%s error=%s", self._litellm_model, str(e)[:500])
             raise _classify_provider_error(e, self.name) from e
 
+    def _build_openai_compat_request(
+        self,
+        messages: list[dict],
+        *,
+        stream: bool,
+        tools: list[dict] | None = None,
+        tool_choice: str | None = None,
+        response_format: dict | None = None,
+        model_override: str | None = None,
+    ) -> tuple[Any, str, str, dict]:
+        from openai import AsyncOpenAI
+
+        selected_model = model_override or self.model
+        base_url = (self.base_url or "http://127.0.0.1:8080/v1").rstrip("/")
+        client = AsyncOpenAI(base_url=base_url, api_key=self.api_key or "sk-no-key-required")
+        request: dict[str, Any] = {
+            "model": selected_model,
+            "messages": _sanitize_messages_for_llm(messages),
+            "max_tokens": self.max_tokens,
+            "stream": stream,
+        }
+        if stream:
+            request["stream_options"] = {"include_usage": True}
+        if self.supports_temperature:
+            request["temperature"] = self.temperature
+        if self.name == "local_llm":
+            request["top_p"] = 0.95
+            request["seed"] = 1234
+        if tools:
+            request["tools"] = tools
+            request["tool_choice"] = tool_choice or "auto"
+        if response_format:
+            request["response_format"] = response_format
+        if self.reasoning_effort:
+            request["extra_body"] = {
+                "chat_template_kwargs": {"reasoning_effort": self.reasoning_effort}
+            }
+        if self.extra_params:
+            for key, value in self.extra_params.items():
+                if key not in ("api_key", "api_base", "model", "messages"):
+                    request[key] = value
+        return client, selected_model, base_url, request
+
+    def _stream_timeout_error(self, message: str) -> ProviderError:
+        return ProviderError(
+            message,
+            provider=self.name,
+            code="STREAM_TIMEOUT",
+            recoverable=True,
+        )
+
+    async def _next_stream_chunk(
+        self,
+        stream: Any,
+        stream_t0: float,
+        *,
+        first_chunk: bool = False,
+        attempt: int | None = None,
+    ) -> Any:
+        suffix = f" after {attempt} attempt(s)" if attempt is not None else ""
+        total_msg = f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout{suffix}"
+        remaining = ZENITH_STREAM_TIMEOUT - (time.monotonic() - stream_t0)
+        if remaining <= 0:
+            raise self._stream_timeout_error(total_msg)
+        wait_s = min(ZENITH_STREAM_TTFT_TIMEOUT, remaining) if first_chunk else remaining
+        try:
+            return await asyncio.wait_for(anext(stream), timeout=wait_s)
+        except builtins.TimeoutError as exc:
+            if first_chunk and (
+                attempt is None or remaining > ZENITH_STREAM_TTFT_TIMEOUT
+            ):
+                raise self._stream_timeout_error(
+                    f"Stream did not yield first chunk within {ZENITH_STREAM_TTFT_TIMEOUT:.0f}s"
+                ) from exc
+            raise self._stream_timeout_error(total_msg) from exc
+
+    async def _complete_impl_openai_compatible(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        model: str | None = None,
+    ) -> str:
+        self._reset_cumulative_usage()
+        self._last_native_tool_calls = []
+        client, selected_model, base_url, request = self._build_openai_compat_request(
+            messages, stream=False, tools=tools, model_override=model
+        )
+        await self._throttle.wait()
+        t0 = time.monotonic()
+        try:
+            response = await client.chat.completions.create(**request)
+            elapsed = (time.monotonic() - t0) * 1000
+            choice = response.choices[0]
+            content = choice.message.content or ""
+            raw_finish = getattr(choice, "finish_reason", None)
+            self._last_finish_reason = _map_finish_reason(raw_finish)
+            usage = getattr(response, "usage", None)
+            if usage:
+                self._last_usage = _build_usage_payload(usage)
+                self._accumulate_usage(self._last_usage)
+            self._last_native_tool_calls = _serialize_tool_calls(
+                getattr(choice.message, "tool_calls", None)
+            )
+            logger.info(
+                "OPENAI-COMPAT COMPLETE model=%s elapsed=%.0fms finish=%s content_len=%d tools=%d",
+                selected_model,
+                elapsed,
+                raw_finish,
+                len(content),
+                len(self._last_native_tool_calls),
+            )
+            return content
+        except Exception as e:
+            logger.error(
+                "OPENAI-COMPAT COMPLETE ERROR model=%s base_url=%s error=%s",
+                selected_model,
+                base_url,
+                str(e),
+            )
+            raise
+
     async def _complete_impl(
         self, messages: list[dict], tools: list[dict] | None = None, model: str | None = None
     ) -> str:
+        if self.name in {"local_llm", "openai_compatible"}:
+            return await self._complete_impl_openai_compatible(messages, tools, model)
         import litellm
 
         self._reset_cumulative_usage()
         kwargs = self._build_completion_kwargs(messages, tools, stream=False, model_override=model)
         log_model_payload(logger, kwargs, call_type="complete")
-        messages_chars = sum(
-            len(str(m.get("content", ""))) if isinstance(m, dict) else 0 for m in messages
-        )
-        tools_chars = len(json.dumps(tools, default=str, ensure_ascii=False)) if tools else 0
-        logger.info(
-            "API CALL (complete) model=%s provider=%s messages=%d messages_chars=%d "
-            "tools=%d tools_chars=%d temperature=%s max_tokens=%s",
-            self._litellm_model,
-            self.name,
-            len(messages),
-            messages_chars,
-            len(tools) if tools else 0,
-            tools_chars,
-            kwargs.get("temperature"),
-            kwargs.get("max_tokens"),
-        )
         await self._throttle.wait()
         t0 = time.monotonic()
-        # Each call is a fresh turn: never let a prior turn's tool calls leak
-        # forward and be replayed as if the model asked for them again.
         self._last_native_tool_calls = []
         try:
             response = await litellm.acompletion(**kwargs)
             elapsed = (time.monotonic() - t0) * 1000
-            content = response.choices[0].message.content or ""
-            raw_finish = getattr(response.choices[0], "finish_reason", None)
+            choice = response.choices[0]
+            content = choice.message.content or ""
+            raw_finish = getattr(choice, "finish_reason", None)
             usage = getattr(response, "usage", None)
+            if usage:
+                self._last_usage = _build_usage_payload(usage, response)
+                self._accumulate_usage(self._last_usage)
+            self._last_finish_reason = _map_finish_reason(raw_finish)
+            self._last_native_tool_calls = _serialize_tool_calls(choice.message.tool_calls)
             logger.info(
-                "API RESPONSE (complete) model=%s elapsed=%.0fms finish=%s content_len=%d usage=%s",
+                "API RESPONSE (complete) model=%s elapsed=%.0fms finish=%s content_len=%d tools=%d",
                 self._litellm_model,
                 elapsed,
                 raw_finish,
                 len(content),
-                f"prompt={getattr(usage, 'prompt_tokens', '?')} completion={getattr(usage, 'completion_tokens', '?')}"
-                if usage
-                else "none",
+                len(self._last_native_tool_calls),
             )
-            usage = getattr(response, "usage", None)
-            if usage:
-                self._last_usage = {
-                    "prompt_tokens": getattr(usage, "prompt_tokens", 0) or 0,
-                    "completion_tokens": getattr(usage, "completion_tokens", 0) or 0,
-                    "total_tokens": getattr(usage, "total_tokens", 0) or 0,
-                }
-                self._last_usage["cached_tokens"] = _extract_cached_tokens(usage)
-                cache_creation = getattr(usage, "cache_creation_input_tokens", None)
-                if cache_creation is not None:
-                    self._last_usage["cache_creation_tokens"] = cache_creation
-                or_cost = _extract_openrouter_cost(response)
-                if or_cost is not None:
-                    self._last_usage["_override_cost"] = or_cost
-                self._accumulate_usage(self._last_usage)
-            raw_finish = getattr(response.choices[0], "finish_reason", None)
-            self._last_finish_reason = _map_finish_reason(raw_finish)
-            tool_calls = response.choices[0].message.tool_calls
-            if tool_calls:
-                self._last_native_tool_calls = [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                    }
-                    for tc in tool_calls
-                ]
-                logger.info(
-                    "API TOOL_CALLS: %s",
-                    [(tc.function.name, tc.function.arguments) for tc in tool_calls],
-                )
             return content
         except Exception as e:
-            elapsed = (time.monotonic() - t0) * 1000
             logger.error(
                 "API ERROR (complete) model=%s elapsed=%.0fms error=%s",
                 self._litellm_model,
-                elapsed,
+                (time.monotonic() - t0) * 1000,
                 str(e),
             )
             raise
@@ -862,13 +903,7 @@ class LLMProvider(BaseProvider):
 
     @contextmanager
     def preserve_usage_ledger(self) -> Iterator[None]:
-        """Keep the turn's cumulative usage intact across a nested sub-request.
-
-        ``complete()`` starts a fresh usage ledger because it is normally a
-        standalone call. Utility work that runs *inside* a turn — compaction
-        summarization, for one — must not silently zero the turn's spend, so the
-        caller wraps the sub-request in this.
-        """
+        """Preserve turn cumulative usage across nested utility calls (e.g. summarization)."""
         saved = dict(self._cumulative_usage)
         try:
             yield
@@ -883,8 +918,84 @@ class LLMProvider(BaseProvider):
             "cached_tokens",
             "cache_creation_tokens",
         ):
-            v = usage.get(k, 0) or 0
-            self._cumulative_usage[k] = self._cumulative_usage.get(k, 0) + v
+            self._cumulative_usage[k] = self._cumulative_usage.get(k, 0) + (usage.get(k, 0) or 0)
+
+    async def _stream_impl_openai_compatible(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        tool_choice: str | None = None,
+        response_format: dict | None = None,
+    ) -> AsyncIterator[tuple[str, str | None]]:
+        self._reset_cumulative_usage()
+        self._last_native_tool_calls = []
+        self._last_ttft_ms = None
+        self._retry_notice = False
+        accumulated_tool_calls: dict[int, dict] = {}
+        stream_usage: dict | None = None
+        streamed_finish: str | None = None
+        client, _, _, request = self._build_openai_compat_request(
+            messages,
+            stream=True,
+            tools=tools,
+            tool_choice=tool_choice,
+            response_format=response_format,
+        )
+        await self._throttle.wait()
+        stream_t0 = time.monotonic()
+        try:
+            stream = await asyncio.wait_for(
+                client.chat.completions.create(**request),
+                timeout=ZENITH_STREAM_TTFT_TIMEOUT,
+            )
+        except builtins.TimeoutError as exc:
+            raise self._stream_timeout_error(
+                f"Stream did not yield first chunk within {ZENITH_STREAM_TTFT_TIMEOUT:.0f}s"
+            ) from exc
+
+        first_chunk_time: float | None = None
+        while True:
+            try:
+                chunk = await self._next_stream_chunk(
+                    stream, stream_t0, first_chunk=(first_chunk_time is None)
+                )
+            except StopAsyncIteration:
+                break
+            if first_chunk_time is None:
+                first_chunk_time = time.monotonic()
+                self._last_ttft_ms = round((first_chunk_time - stream_t0) * 1000)
+            if getattr(chunk, "usage", None):
+                stream_usage = _build_usage_payload(chunk.usage)
+            choices = getattr(chunk, "choices", None)
+            if not choices:
+                continue
+            raw_finish = getattr(choices[0], "finish_reason", None)
+            if raw_finish:
+                streamed_finish = str(raw_finish)
+            delta = getattr(choices[0], "delta", None)
+            if delta is None:
+                continue
+            content = getattr(delta, "content", None)
+            if content:
+                yield (content, None)
+            reasoning = getattr(delta, "reasoning_content", None)
+            if reasoning:
+                yield ("", reasoning)
+            tool_calls = getattr(delta, "tool_calls", None)
+            if tool_calls:
+                _accumulate_tool_call_deltas(accumulated_tool_calls, tool_calls)
+
+        if accumulated_tool_calls:
+            self._last_native_tool_calls = [
+                accumulated_tool_calls[idx]
+                for idx in sorted(accumulated_tool_calls)
+                if accumulated_tool_calls[idx]["function"]["name"]
+            ]
+        if stream_usage:
+            self._last_usage = dict(stream_usage)
+            self._accumulate_usage(stream_usage)
+        if streamed_finish:
+            self._last_finish_reason = _map_finish_reason(streamed_finish)
 
     async def stream(
         self,
@@ -921,32 +1032,23 @@ class LLMProvider(BaseProvider):
         tool_choice: str | None = None,
         response_format: dict | None = None,
     ) -> AsyncIterator[tuple[str, str | None]]:
+        if self.name in {"local_llm", "openai_compatible"}:
+            async for native_chunk in self._stream_impl_openai_compatible(
+                messages,
+                tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+            ):
+                yield native_chunk
+            return
         import litellm
 
         kwargs = self._build_completion_kwargs(
             messages, tools, stream=True, tool_choice=tool_choice, response_format=response_format
         )
         log_model_payload(logger, kwargs, call_type="stream")
-        messages_chars = sum(
-            len(str(m.get("content", ""))) if isinstance(m, dict) else 0 for m in messages
-        )
-        tools_chars = len(json.dumps(tools, default=str, ensure_ascii=False)) if tools else 0
-        logger.info(
-            "API CALL (stream) model=%s provider=%s messages=%d messages_chars=%d "
-            "tools=%d tools_chars=%d temperature=%s max_tokens=%s",
-            self._litellm_model,
-            self.name,
-            len(messages),
-            messages_chars,
-            len(tools) if tools else 0,
-            tools_chars,
-            kwargs.get("temperature"),
-            kwargs.get("max_tokens"),
-        )
         await self._throttle.wait()
         t0 = time.monotonic()
-        # Each call is a fresh turn: never let a prior turn's tool calls leak
-        # forward and be replayed as if the model asked for them again.
         self._last_native_tool_calls = []
         self._last_ttft_ms = None
         self._retry_notice = False
@@ -960,192 +1062,69 @@ class LLMProvider(BaseProvider):
         attempt = 0
         actionless_truncated = False
         while True:
-            # Wall-clock ceiling for the whole call (including the one retry):
-            # a slow-but-alive provider must fail over fast instead of hanging
-            # a turn for minutes. Raised as ProviderError so stream() doesn't
-            # re-classify, and excluded from the retry gate below.
             if (time.monotonic() - t0) > ZENITH_STREAM_TIMEOUT:
-                raise ProviderError(
-                    f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)",
-                    provider=self.name,
-                    code="STREAM_TIMEOUT",
-                    recoverable=True,
+                raise self._stream_timeout_error(
+                    f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)"
                 )
-            # Time-to-first-chunk ceiling for this attempt: a request that
-            # never produces its first chunk is a silent dead stream.
             leg_t0 = time.monotonic()
             try:
                 stream = await asyncio.wait_for(
                     litellm.acompletion(**kwargs), timeout=ZENITH_STREAM_TTFT_TIMEOUT
                 )
-                logger.info(
-                    "API STREAM OPENED model=%s latency=%.0fms",
-                    self._litellm_model,
-                    (time.monotonic() - leg_t0) * 1000,
-                )
-                # Enforce TTFT on the first chunk arrival: if the stream
-                # opens but never yields its first chunk, asyncio.wait_for
-                # on anext() will timeout instead of hanging forever.
-                # Remaining budget caps the wait so a nearly-exhausted total
-                # timeout doesn't wait a full TTFT.
-                remaining = ZENITH_STREAM_TIMEOUT - (time.monotonic() - t0)
-                if remaining <= 0:
-                    raise ProviderError(
-                        f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)",
-                        provider=self.name,
-                        code="STREAM_TIMEOUT",
-                        recoverable=True,
-                    )
                 try:
-                    first_chunk = await asyncio.wait_for(
-                        anext(stream),
-                        timeout=min(ZENITH_STREAM_TTFT_TIMEOUT, remaining),
+                    chunk: Any = await self._next_stream_chunk(
+                        stream, t0, first_chunk=True, attempt=attempt
                     )
-                except builtins.TimeoutError as te:
-                    # First-chunk stall: could be TTFT or exhausted total budget (when remaining < TTFT).
-                    if remaining <= ZENITH_STREAM_TTFT_TIMEOUT:
-                        raise ProviderError(
-                            f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)",
-                            provider=self.name,
-                            code="STREAM_TIMEOUT",
-                            recoverable=True,
-                        ) from te
-                    raise ProviderError(
-                        f"Stream did not yield first chunk within {ZENITH_STREAM_TTFT_TIMEOUT:.0f}s",
-                        provider=self.name,
-                        code="STREAM_TIMEOUT",
-                        recoverable=True,
-                    ) from te
                 except StopAsyncIteration:
                     break
                 first_chunk_time = time.monotonic()
                 ttft_ms = (first_chunk_time - leg_t0) * 1000
                 if ttft_ms > ZENITH_STREAM_TTFT_TIMEOUT * 1000:
-                    raise ProviderError(
-                        f"Time to first chunk exceeded {ZENITH_STREAM_TTFT_TIMEOUT:.0f}s",
-                        provider=self.name,
-                        code="STREAM_TIMEOUT",
-                        recoverable=True,
+                    raise self._stream_timeout_error(
+                        f"Time to first chunk exceeded {ZENITH_STREAM_TTFT_TIMEOUT:.0f}s"
                     )
                 self._last_ttft_ms = round(ttft_ms)
-                logger.info(
-                    "API FIRST CHUNK model=%s time_to_first_chunk=%.0fms",
-                    self._litellm_model,
-                    self._last_ttft_ms,
-                )
-                chunk = first_chunk
-                # Process the first chunk and then iterate remaining chunks.
-                # Total timeout is enforced per-chunk inside this loop.
                 while True:
                     if (time.monotonic() - t0) > ZENITH_STREAM_TIMEOUT:
-                        raise ProviderError(
-                            f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)",
-                            provider=self.name,
-                            code="STREAM_TIMEOUT",
-                            recoverable=True,
+                        raise self._stream_timeout_error(
+                            f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)"
                         )
                     chunk_count += 1
-                    # Capture the streamed finish reason (P3.1): the last non-null
-                    # chunk-level reason is the true terminal condition of the stream.
                     if chunk.choices:
                         raw_chunk_finish = getattr(chunk.choices[0], "finish_reason", None)
                         if raw_chunk_finish:
                             streamed_finish = str(raw_chunk_finish)
                     delta = chunk.choices[0].delta if chunk.choices else None
-                    if hasattr(chunk, "usage") and chunk.usage:
-                        u = chunk.usage
-                        stream_usage = {
-                            "prompt_tokens": getattr(u, "prompt_tokens", 0) or 0,
-                            "completion_tokens": getattr(u, "completion_tokens", 0) or 0,
-                            "total_tokens": getattr(u, "total_tokens", 0) or 0,
-                        }
-                        stream_usage["cached_tokens"] = _extract_cached_tokens(u)
-                        cc = getattr(u, "cache_creation_input_tokens", None) or 0
-                        if cc:
-                            stream_usage["cache_creation_tokens"] = cc
-                    if not delta:
-                        # Empty delta (e.g. finish-reason-only chunk): advance to next chunk
-                        remaining = ZENITH_STREAM_TIMEOUT - (time.monotonic() - t0)
-                        if remaining <= 0:
-                            raise ProviderError(
-                                f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)",
-                                provider=self.name,
-                                code="STREAM_TIMEOUT",
-                                recoverable=True,
+                    if getattr(chunk, "usage", None):
+                        stream_usage = _build_usage_payload(chunk.usage)
+                    if delta:
+                        if delta.content:
+                            content_chars += len(delta.content)
+                            yield (delta.content, None)
+                        reasoning = getattr(delta, "reasoning_content", None)
+                        if reasoning:
+                            reasoning_chars += len(reasoning)
+                            yield ("", reasoning)
+                        if delta.tool_calls:
+                            _accumulate_tool_call_deltas(accumulated_tool_calls, delta.tool_calls)
+                        if (
+                            first_chunk_time is not None
+                            and content_chars == 0
+                            and not accumulated_tool_calls
+                            and (time.monotonic() - first_chunk_time) >= _STREAM_ACTIONLESS_TIMEOUT_S
+                        ):
+                            actionless_truncated = True
+                            logger.warning(
+                                "API STREAM ACTIONLESS model=%s elapsed_since_first_chunk=%.1fs "
+                                "chunks=%d reasoning=%d; ending stream so the loop can continue",
+                                self._litellm_model,
+                                time.monotonic() - first_chunk_time,
+                                chunk_count,
+                                reasoning_chars,
                             )
-                        try:
-                            chunk = await asyncio.wait_for(
-                                anext(stream), timeout=remaining
-                            )
-                        except builtins.TimeoutError as te:
-                            raise ProviderError(
-                                f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)",
-                                provider=self.name,
-                                code="STREAM_TIMEOUT",
-                                recoverable=True,
-                            ) from te
-                        except StopAsyncIteration:
                             break
-                        continue
-                    if delta.content:
-                        content_chars += len(delta.content)
-                        yield (delta.content, None)
-                    reasoning = getattr(delta, "reasoning_content", None)
-                    if reasoning:
-                        reasoning_chars += len(reasoning)
-                        yield ("", reasoning)
-                    if delta.tool_calls:
-                        for tc_delta in delta.tool_calls:
-                            idx = tc_delta.index
-                            if idx not in accumulated_tool_calls:
-                                accumulated_tool_calls[idx] = {
-                                    "id": tc_delta.id or "",
-                                    "type": "function",
-                                    "function": {"name": "", "arguments": ""},
-                                }
-                            tc = accumulated_tool_calls[idx]
-                            if tc_delta.id:
-                                tc["id"] = tc_delta.id
-                            if tc_delta.function:
-                                if tc_delta.function.name:
-                                    tc["function"]["name"] = tc_delta.function.name
-                                if tc_delta.function.arguments:
-                                    tc["function"]["arguments"] += tc_delta.function.arguments
-                    if (
-                        first_chunk_time is not None
-                        and content_chars == 0
-                        and not accumulated_tool_calls
-                        and (time.monotonic() - first_chunk_time) >= _STREAM_ACTIONLESS_TIMEOUT_S
-                    ):
-                        actionless_truncated = True
-                        logger.warning(
-                            "API STREAM ACTIONLESS model=%s elapsed_since_first_chunk=%.1fs "
-                            "chunks=%d reasoning=%d; ending stream so the loop can continue",
-                            self._litellm_model,
-                            time.monotonic() - first_chunk_time,
-                            chunk_count,
-                            reasoning_chars,
-                        )
-                        break
-                    remaining = ZENITH_STREAM_TIMEOUT - (time.monotonic() - t0)
-                    if remaining <= 0:
-                        raise ProviderError(
-                            f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)",
-                            provider=self.name,
-                            code="STREAM_TIMEOUT",
-                            recoverable=True,
-                        )
                     try:
-                        chunk = await asyncio.wait_for(
-                            anext(stream), timeout=remaining
-                        )
-                    except builtins.TimeoutError as te:
-                        raise ProviderError(
-                            f"Stream exceeded {ZENITH_STREAM_TIMEOUT:.0f}s total timeout after {attempt} attempt(s)",
-                            provider=self.name,
-                            code="STREAM_TIMEOUT",
-                            recoverable=True,
-                        ) from te
+                        chunk = await self._next_stream_chunk(stream, t0, attempt=attempt)
                     except StopAsyncIteration:
                         break
             except ProviderError:
@@ -1153,17 +1132,10 @@ class LLMProvider(BaseProvider):
             except asyncio.CancelledError:
                 raise
             except builtins.TimeoutError:
-                raise ProviderError(
-                    f"Stream did not open within {ZENITH_STREAM_TTFT_TIMEOUT:.0f}s",
-                    provider=self.name,
-                    code="STREAM_TIMEOUT",
-                    recoverable=True,
+                raise self._stream_timeout_error(
+                    f"Stream did not open within {ZENITH_STREAM_TTFT_TIMEOUT:.0f}s"
                 ) from None
             except Exception as e:
-                # One retry, and only when nothing deliverable reached the
-                # caller yet: re-issuing after content, reasoning, or tool
-                # calls streamed would duplicate visible text/reasoning or
-                # re-run requested tools.
                 if attempt > 0 or content_chars > 0 or reasoning_chars > 0 or accumulated_tool_calls:
                     raise
                 attempt += 1
@@ -1191,36 +1163,26 @@ class LLMProvider(BaseProvider):
         elapsed = (time.monotonic() - t0) * 1000
         finish = None
         if accumulated_tool_calls:
-            tool_calls = [accumulated_tool_calls[i] for i in sorted(accumulated_tool_calls.keys())]
-            self._last_native_tool_calls = tool_calls
+            self._last_native_tool_calls = [
+                accumulated_tool_calls[i] for i in sorted(accumulated_tool_calls)
+            ]
             finish = "tool_calls"
-        # Propagate the streamed terminal condition (P3.1) so the loop sees
-        # length/content-filter stops instead of a defaulted "stop". Falls back
-        # to STOP (not a stale prior-turn value) when the provider reports
-        # neither a finish reason nor any tool calls.
         if streamed_finish:
             self._last_finish_reason = _map_finish_reason(streamed_finish)
         elif accumulated_tool_calls:
             self._last_finish_reason = FinishReason.TOOL_CALLS
         elif actionless_truncated:
-            # We cut this stream off, so a STOP here would report a clean finish
-            # for a turn that produced nothing. LENGTH is the loop's existing
-            # signal for "output ended early, continue emitting" and it emits a
-            # warning once the continuation cap is spent.
             self._last_finish_reason = FinishReason.LENGTH
         else:
             self._last_finish_reason = FinishReason.STOP
         if stream_usage:
             self._last_usage = dict(stream_usage)
-            try:
-                or_cost = _extract_openrouter_cost(stream)
-                if or_cost is not None:
-                    self._last_usage["_override_cost"] = or_cost
-            except Exception:
-                pass
+            or_cost = _extract_openrouter_cost(stream)
+            if or_cost is not None:
+                self._last_usage["_override_cost"] = or_cost
             self._accumulate_usage(stream_usage)
         logger.info(
-            "API STREAM DONE model=%s elapsed=%.0fms chunks=%d content=%d reasoning=%d tools=%d finish=%s usage=%s",
+            "API STREAM DONE model=%s elapsed=%.0fms chunks=%d content=%d reasoning=%d tools=%d finish=%s",
             self._litellm_model,
             elapsed,
             chunk_count,
@@ -1228,7 +1190,6 @@ class LLMProvider(BaseProvider):
             reasoning_chars,
             len(accumulated_tool_calls),
             finish or ("actionless" if actionless_truncated else None),
-            stream_usage,
         )
 
     async def validate(self) -> bool:

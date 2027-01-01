@@ -30,10 +30,8 @@ _MAX_QUERY_BATCH_SIZE = 4
 class WebsearchTool(BaseTool):
     name = "websearch"
     description = (
-        "Search the web for queries and return structured titles, URLs, and snippets. "
-        "Supports concurrent multi-query batching (queries), domain filtering, and recency. "
-        "Use to discover external documentation, APIs, and modern libraries (current year is injected via system prompt). "
-        "Never use for reading full pages (use webfetch) or searching local files (use grep)."
+        "Search the web for titles, URLs, and snippets. "
+        "Use webfetch for full pages and grep for local files."
     )
     capability_id = "web_search"
     read_only = True
@@ -99,8 +97,6 @@ class WebsearchTool(BaseTool):
         }
 
     async def execute(self, params: dict[str, Any], workspace_root: str) -> ToolResult:
-        # Defensive: accept common aliases the model may emit (pattern/q/search)
-        # even if param_normalizer was bypassed (native tool_calls, legacy payloads).
         _raw_q = params.get("query")
         if not _raw_q:
             _raw_q = params.get("pattern") or params.get("q") or params.get("search") or ""
@@ -157,7 +153,6 @@ class WebsearchTool(BaseTool):
                 res = await self._search_duckduckgo(q, max_results, recency=recency) if recency else await self._search_duckduckgo(q, max_results)
                 src = "DuckDuckGo"
 
-            # Domain filtering
             filtered = res
             if allowed_domains:
                 domains = {d.lower().lstrip(".") for d in allowed_domains}
@@ -173,7 +168,6 @@ class WebsearchTool(BaseTool):
                     if not any(b_dom in (r.get("url") or "").lower() for b_dom in b_domains)
                 ][:max_results]
 
-            # Register reference tokens in session cache
             cache = get_web_cache()
             for r in filtered:
                 u = r.get("url", "")
@@ -196,7 +190,6 @@ class WebsearchTool(BaseTool):
         except Exception as e:
             return ToolResult(success=False, error=f"Search failed: {e}")
 
-        # Format output
         total_count = sum(len(res) for _, res in all_results)
 
         if total_count == 0:
@@ -224,7 +217,6 @@ class WebsearchTool(BaseTool):
                 snippet = (r.get("snippet") or "").strip()
                 if snippet:
                     lines.append(f"   {snippet}")
-            # Actionable next-step hint: prevents emergent stop before webfetch chaining
             lines.append("")
             lines.append(
                 "Next: use webfetch with a URL or [ref: ...] token (e.g. webfetch url=\"ref_doc_1\") "
@@ -241,7 +233,6 @@ class WebsearchTool(BaseTool):
                 },
             )
 
-        # Multi-query presentation
         lines = [f"Search results for {len(query_list)} queries ({source}):"]
         for q_idx, (q_str, q_results) in enumerate(all_results, 1):
             lines.append(f"\n### Query {q_idx}: '{q_str}' ({len(q_results)} results)")
@@ -272,7 +263,6 @@ class WebsearchTool(BaseTool):
             },
         )
 
-    # ── backends ─────────────────────────────────────────────────────────────
 
     async def _search_api(
         self,
@@ -386,7 +376,6 @@ class WebsearchTool(BaseTool):
     async def _search_duckduckgo(
         self, query: str, max_results: int, recency: str | None = None
     ) -> list[dict[str, str]]:
-        """No-key fallback: scrape the DuckDuckGo HTML endpoint."""
         import httpx
 
         url = "https://html.duckduckgo.com/html/"
@@ -405,14 +394,13 @@ class WebsearchTool(BaseTool):
 
 
 def _parse_ddg_results(page: str) -> list[dict[str, str]]:
-    """Parse DuckDuckGo HTML results (title/url/snippet), unwrapping redirects."""
 
     def _clean(s: str) -> str:
         import html as _html
 
         if not s:
             return ""
-        s = re.sub(r"<[^>]+>", "", s)  # strip tags like <b>/<em> in snippets
+        s = re.sub(r"<[^>]+>", "", s)
         return re.sub(r"\s+", " ", _html.unescape(s).strip())
 
     results: list[dict[str, str]] = []

@@ -62,12 +62,6 @@ def _validate_schema(schema: Any) -> list[str]:
 
 
 def validate_registry(registry: ToolRegistry) -> list[str]:
-    """Validate a registry's canonical metadata and tool contracts at startup.
-
-    Returns a list of human-readable errors; an empty list means the registry is
-    valid. Checks bounded descriptions, valid JSON schemas, valid mode
-    declarations, and canonical capability/risk/concurrency metadata.
-    """
     errors: list[str] = []
     for name in registry.list_tools():
         tool = registry.get(name)

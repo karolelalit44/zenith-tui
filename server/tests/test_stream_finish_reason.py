@@ -9,6 +9,7 @@ import asyncio
 from types import SimpleNamespace
 
 import litellm
+import openai
 import pytest
 
 from server.domain.enums import FinishReason
@@ -476,3 +477,37 @@ async def test_stream_with_content_is_never_truncated_by_the_actionless_guard(mo
 
     assert [text for text, _ in seen] == [f"part {i}" for i in range(6)]
     assert provider._last_finish_reason is FinishReason.STOP
+
+
+@pytest.mark.asyncio
+async def test_native_stream_stalls_after_first_chunk(monkeypatch):
+    provider = LLMProvider(
+        "local_llm",
+        model="oss-20b-Q8_0.gguf",
+        base_url="http://127.0.0.1:8080/v1",
+    )
+
+    class _Completions:
+        async def create(self, **kwargs):
+            async def gen():
+                yield _chunk(content="first")
+                await asyncio.sleep(0.1)
+                yield _chunk(content="late")
+
+            return gen()
+
+    class _Client:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=_Completions())
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **_kwargs: _Client())
+    monkeypatch.setattr(llm_provider_module, "ZENITH_STREAM_TIMEOUT", 0.05)
+    monkeypatch.setattr(llm_provider_module, "ZENITH_STREAM_TTFT_TIMEOUT", 0.02)
+
+    with pytest.raises(ProviderError) as exc:
+        async for _ in provider._stream_impl_openai_compatible(
+            [{"role": "user", "content": "hi"}]
+        ):
+            pass
+
+    assert exc.value.code == "STREAM_TIMEOUT"

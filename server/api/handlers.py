@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING
 
 from fastapi import WebSocket
@@ -10,13 +11,10 @@ from server.config.constants import (
     BUILD_MODE,
     SESSION_TITLE_MAX_CHARS,
 )
-from server.config.settings import AGENT_MODES
 from server.domain.message import Message
-from server.sessions.export import SessionExporter
 from server.sessions.service import DefaultSessionService, SessionService
 from server.storage import StorageHome
 from server.storage.session_store import FileMessageRepository, FileSessionRepository
-from server.toolkit.resolver import SchemaResolver, build_mode_tool_seed
 
 from .protocol import make_error_response, make_response, serialize_event
 
@@ -32,9 +30,6 @@ logger = logging.getLogger(__name__)
 
 
 def _clean_title(content: str) -> str:
-    """Human-friendly session title: collapsed whitespace, hard cut -> ellipsis."""
-    import re
-
     flat = re.sub(r"\s+", " ", content).strip()
     if len(flat) <= SESSION_TITLE_MAX_CHARS:
         return flat
@@ -85,15 +80,11 @@ class MethodHandlers:
         self.tool_registry = tool_registry
         self.session_repo = FileSessionRepository(home)
         self.message_repo = FileMessageRepository(home)
-        self.exporter = SessionExporter()
         self.manager: ConnectionManager | None = None
         self._session_executors: dict[str, PromptExecutor] = {}
         self._session_service = session_service
 
     def reload_config(self) -> None:
-        """Full config reload — rebuilds entire registry. Use ONLY for global
-        changes. Per-provider updates must use reload_provider() so unrelated
-        providers are not destroyed and re-instantiated."""
         from server.config.loader import load_config
         from server.providers.registry import ProviderRegistry
 
@@ -103,7 +94,6 @@ class MethodHandlers:
         )
 
     def reload_provider(self, provider_id: str) -> None:
-        """Targeted reload — re-reads config and updates only the specified provider."""
         from server.config.loader import load_config
 
         self.config = load_config()
@@ -131,20 +121,14 @@ class MethodHandlers:
             "session.restore": lambda: self._session_restore(ws, rid, params),
             "session.export": lambda: self._session_export(ws, rid, params, session_id),
             "session.sync": lambda: self._session_sync(ws, rid, params, session_id),
-            "session.search": lambda: self._session_search(ws, rid, params, session_id),
             "prompt.send": lambda: self._prompt(ws, rid, params, session_id),
             "prompt.continue": lambda: self._prompt_continue(ws, rid, params, session_id),
             "prompt.cancel": lambda: self._cancel_prompt(ws, rid, session_id),
+            "permission.respond": lambda: self._permission_respond(ws, rid, params),
             "context.compact": lambda: self._context_compact(
                 ws, rid, session_id, focus=(params or {}).get("focus")
             ),
             "context.clear_tools": lambda: self._context_clear_tools(ws, rid, session_id),
-            "provider.validate": lambda: self._provider_validate(ws, rid, params),
-            "provider.models": lambda: self._provider_models(ws, rid, params),
-            "tools.list": lambda: self._tools_list(ws, rid, params),
-            "workspace.status": lambda: self._workspace_status(ws, rid),
-            "workspace.diff": lambda: self._workspace_diff(ws, rid, params),
-            "workspace.log": lambda: self._workspace_log(ws, rid, params),
             "workspace.changes": lambda: self._workspace_changes(ws, rid, params, session_id),
             "workspace.revert": lambda: self._workspace_revert(ws, rid, params, session_id),
             "health": lambda: ws.send_text(make_response(rid, {"status": "ok"})),
@@ -355,26 +339,6 @@ class MethodHandlers:
         latest = await svc.get_latest_sync_sequence(sid)
         await ws.send_text(make_response(rid, {"events": events, "latest_sequence": latest}))
 
-    async def _session_search(self, ws, rid, params, session_id) -> None:
-        query = (params.get("query", "") or "").strip()
-        if not query:
-            await ws.send_text(make_error_response(rid, -32602, "query is required"))
-            return
-        sid = params.get("session_id", session_id)
-        limit = int(params.get("limit", 20))
-        try:
-            svc = self._resolve_service()
-            hits, parity = await svc.search(query=query, session_id=sid or None, limit=limit)
-        except Exception as e:
-            logger.warning("Search failed: %s", e)
-            await ws.send_text(make_error_response(rid, -32603, f"Search failed: {e}"))
-            return
-        await ws.send_text(
-            make_response(
-                rid, {"query": query, "hits": hits, "count": len(hits), "index_parity": parity}
-            )
-        )
-
     @staticmethod
     async def _validate_override_number(
         ws,
@@ -387,11 +351,6 @@ class MethodHandlers:
         parse_error_msg,
         range_error_msg,
     ):
-        """Validate a numeric prompt override (temperature / max_tokens).
-
-        Returns ``(value, ok)``; when ``raw`` is None returns ``(None, True)``.
-        On validation failure sends a JSON-RPC error and returns ``(None, False)``.
-        """
         if raw is None:
             return None, True
         try:
@@ -405,11 +364,6 @@ class MethodHandlers:
         return value, True
 
     async def _ensure_prompt_session(self, ws, rid, params, session_id, content) -> str | None:
-        """Validate a prompt and resolve the session it should run against.
-
-        Returns the session id to use, or None when the prompt was rejected
-        (an error response has already been sent to the client).
-        """
         if not content.strip():
             await ws.send_text(make_error_response(rid, -32602, "Empty prompt"))
             return None
@@ -430,7 +384,6 @@ class MethodHandlers:
         return session_id
 
     async def _resolve_provider_for_prompt(self, ws, rid, provider_name):
-        """Resolve a provider, hot-reloading the config once if it is missing."""
         provider = self.registry.get(provider_name)
         if not provider:
             logger.warning(
@@ -593,6 +546,30 @@ class MethodHandlers:
         continue_params.pop("prompt", None)
         return await self._prompt(ws, rid, continue_params, session_id)
 
+    async def _permission_respond(self, ws, rid, params) -> None:
+        request_id = str((params or {}).get("request_id") or "")
+        decision = str((params or {}).get("decision") or "")
+        remember = bool((params or {}).get("remember", False))
+        if decision not in {"allow", "deny"}:
+            await ws.send_text(make_error_response(rid, -32602, "Invalid permission decision"))
+            return
+        manager = getattr(self.tool_registry, "permission_manager", None)
+        resolved = bool(manager and manager.resolve(
+            request_id,
+            decision,
+            remember=remember,
+        ))
+        await ws.send_text(
+            make_response(
+                rid,
+                {
+                    "resolved": resolved,
+                    "decision": decision,
+                    "remember": remember,
+                },
+            )
+        )
+
     async def _cancel_prompt(self, ws, rid, session_id) -> str | None:
         if not session_id:
             await ws.send_text(make_response(rid, {"cancelled": False}))
@@ -602,6 +579,9 @@ class MethodHandlers:
         if executor:
             executor.cancel_active()
             logger.info("Prompt cancel requested for session %s", session_id)
+        permission_manager = getattr(self.tool_registry, "permission_manager", None)
+        if permission_manager is not None:
+            permission_manager.resolve_session(session_id, "deny")
         await ws.send_text(make_response(rid, {"cancelled": cancelled}))
         return session_id
 
@@ -694,51 +674,8 @@ class MethodHandlers:
             logger.exception("clear_tools failed for session %s", session_id)
             await ws.send_text(make_error_response(rid, -32603, f"clear_tools failed: {e}"))
 
-    async def _provider_validate(self, ws, rid, params) -> None:
-        provider = self.registry.get(params.get("provider", self.config.active_provider))
-        valid = await provider.validate() if provider else False
-        await ws.send_text(make_response(rid, {"valid": valid}))
-
-    async def _provider_models(self, ws, rid, params) -> None:
-        provider = self.registry.get(params.get("provider", self.config.active_provider))
-        models = await provider.list_models() if provider else []
-        await ws.send_text(make_response(rid, {"models": models}))
-
-    async def _tools_list(self, ws, rid, params) -> None:
-        mode = params.get("mode", BUILD_MODE)
-        mode_config = AGENT_MODES.get(mode)
-        seed = build_mode_tool_seed(mode_config.seed_tools if mode_config else None)
-        resolver = SchemaResolver(self.tool_registry, seed=seed)
-        await ws.send_text(
-            make_response(rid, {"tools": resolver.schemas(mode)})
-        )
-
-    async def _workspace_status(self, ws, rid) -> None:
-        from server.workspace.git import GitOps
-
-        await ws.send_text(make_response(rid, GitOps(self.config.workspace_root).status()))
-
-    async def _workspace_diff(self, ws, rid, params) -> None:
-        from server.workspace.git import GitOps
-
-        git = GitOps(self.config.workspace_root)
-        diff = git.diff_staged() if params.get("staged", False) else git.diff(params.get("path"))
-        await ws.send_text(make_response(rid, {"diff": diff}))
-
-    async def _workspace_log(self, ws, rid, params) -> None:
-        from server.workspace.git import GitOps
-
-        log = GitOps(self.config.workspace_root).log(params.get("count", 10))
-        await ws.send_text(make_response(rid, {"log": log}))
-
     async def _workspace_changes(self, ws, rid, params, session_id) -> None:
-        """List this session's file mutations, newest first.
-
-        Sourced from the in-memory journal rather than git, because the changes
-        it reports are the ones *this agent* made, including edits to files that
-        were never committed, and a workspace-level diff cannot distinguish
-        those from work the user did.
-        """
+        """List session file mutations from the in-memory journal, newest first."""
         from server.toolkit.journal import JOURNAL
 
         limit = int(params.get("limit", 50) or 50)
@@ -761,8 +698,8 @@ class MethodHandlers:
 
     async def _workspace_revert(self, ws, rid, params, session_id) -> None:
         """Undo every session mutation newer than ``since``."""
-        from server.toolkit.journal import JOURNAL
         from server.agents.session_workspace import reset_session
+        from server.toolkit.journal import JOURNAL
 
         try:
             since = int(params.get("since", 0) or 0)

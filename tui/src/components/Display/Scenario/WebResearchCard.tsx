@@ -4,16 +4,9 @@ import { ROW_GAP } from '../../../constants/layout';
 import { WEBFETCH_TOOL, WEBSEARCH_TOOL } from '../../../constants/toolDisplay';
 import { useTheme } from '../../../theme/ThemeContext';
 import type { ToolStepEvent } from '../../../types/scenario';
-import { stripAnsi } from '../../../utils/ansi';
-import { countWord, formatBytes, formatDuration, truncateMiddle } from '../../../utils/text';
+import { countWord, formatBytes, formatDuration, stripAnsi, truncateMiddle } from '../../../utils/text';
 import { Spinner } from '../../ui/Spinner';
 import type { EventRenderContext } from './componentRegistry';
-
-/**
- * Web research dossier — medium of A2 (Detailed) + A3 (Modern).
- * Boxless, pill-shaded, typography hierarchy. Handles both websearch and
- * webfetch across running / success / failure + calm vs normal modes.
- */
 
 function getDomain(url: string): string {
   try {
@@ -48,8 +41,6 @@ export const WebResearchCard: React.FC<{
   const isPending = Boolean(event.pending && context?.isRunning && !context?.isHistorical);
   const isCalm = context?.calmMode === true;
 
-  // Live elapsed must measure from the row's own mount, not the shared tick
-  // (tick only re-renders; it is not a clock). Server duration_ms wins when done.
   const pendingStartRef = useRef<Map<string, number>>(new Map());
   const startedAt = isPending ? (pendingStartRef.current.get(event.id) ?? Date.now()) : undefined;
   if (isPending && startedAt !== undefined) pendingStartRef.current.set(event.id, startedAt);
@@ -66,7 +57,6 @@ export const WebResearchCard: React.FC<{
 
   const query = String(event.params?.query ?? event.metadata?.query ?? (event.params?.queries as string[])?.[0] ?? '');
   const queries = event.params?.queries as string[] | undefined;
-  // metadata.url is the resolved target; params.url may be a ref_doc token.
   const url = String(event.metadata?.url || event.params?.url || '');
   const pattern = String(event.params?.pattern ?? '');
   const count = typeof event.metadata?.count === 'number' ? (event.metadata.count as number) : undefined;
@@ -97,7 +87,6 @@ export const WebResearchCard: React.FC<{
       </Text>
     ) : null;
 
-  // ── Failure (shared by search + fetch) ────────────────────────────────────
   if (isFailed) {
     const label = isSearch ? 'search' : 'fetch';
     const body = String(event.error || 'tool failed')
@@ -137,7 +126,6 @@ export const WebResearchCard: React.FC<{
     );
   }
 
-  // ── Search ────────────────────────────────────────────────────────────────
   if (isSearch) {
     if (isPending) {
       const q = query || (queries?.[0] ?? '');
@@ -185,7 +173,6 @@ export const WebResearchCard: React.FC<{
       );
     }
 
-    // No results — surface the server-provided suggestion when present.
     if (count === 0) {
       const hint = suggestions || 'no results — try a broader query';
       if (isCalm) {
@@ -312,7 +299,6 @@ export const WebResearchCard: React.FC<{
     );
   }
 
-  // ── Fetch ─────────────────────────────────────────────────────────────────
   if (isFetch) {
     if (isPending) {
       const pat = pattern ? `"${truncateMiddle(pattern, 22)}"` : '';
@@ -356,7 +342,6 @@ export const WebResearchCard: React.FC<{
       );
     }
 
-    // Download mode
     const isDownloaded = Boolean(event.metadata?.downloaded || event.params?.download_path || event.params?.download);
     if (isDownloaded && isSuccess) {
       const destPath = String(event.metadata?.path || event.params?.download_path || 'file');
@@ -367,7 +352,8 @@ export const WebResearchCard: React.FC<{
           <Box flexDirection="column" width="100%" marginBottom={ROW_GAP} paddingX={1}>
             <Box flexDirection="row" alignItems="center">
               <Text color={dim} dimColor>
-                · download {destPath}{sizeStr ? ` · ${sizeStr}` : ''}
+                · download {destPath}
+                {sizeStr ? ` · ${sizeStr}` : ''}
               </Text>
               {metaRow('')}
             </Box>
@@ -401,7 +387,6 @@ export const WebResearchCard: React.FC<{
       );
     }
 
-    // Pattern / find-in-page mode
     if (pattern) {
       const m = matches ?? 0;
       const tl = totalLines ?? 0;
@@ -500,7 +485,6 @@ export const WebResearchCard: React.FC<{
       );
     }
 
-    // Full document / line-range fetch
     const isRange = Boolean(event.params?.start_line !== undefined || event.params?.end_line !== undefined);
     const startLine = event.params?.start_line !== undefined ? Number(event.params.start_line) : undefined;
     const endLine = event.params?.end_line !== undefined ? Number(event.params.end_line) : undefined;

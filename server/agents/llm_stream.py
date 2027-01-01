@@ -14,11 +14,7 @@ from server.providers.base import BaseProvider
 
 logger = logging.getLogger(__name__)
 
-# Minimum repeated-block size (chars) before deduplication kicks in.
-# Blocks shorter than this are likely legitimate repetition (e.g. echoing a
-# variable name) rather than the model looping on a reasoning chain.
 _DEDUP_MIN_BLOCK_CHARS = 200
-# Internal emission threshold for the additive reasoning-part fold.
 _REASONING_EMIT_THRESHOLD = 200
 
 
@@ -32,7 +28,6 @@ def _deduplicate_reasoning(text: str, min_block: int = _DEDUP_MIN_BLOCK_CHARS) -
     """
     if len(text) < min_block * 2:
         return text
-    # Iteratively peel off repeated suffixes until stable.
     prev_len = len(text) + 1
     while len(text) < prev_len:
         prev_len = len(text)
@@ -124,39 +119,13 @@ class ReasoningPart:
         return {"kind": self.kind, "text": self.text, "durationMs": self.duration_ms}
 
 
-async def accumulate_reasoning_parts(
-    reasoning_iterator: AsyncIterator[str],
-) -> AsyncIterator[dict]:
-    """Fold a stream of reasoning deltas into reasoning Part snapshots.
-
-    Yields a ``delta`` part (the current merged state) whenever at least
-    ``_REASONING_EMIT_THRESHOLD`` new chars have accumulated, and a final
-    ``end`` part when the iterator is exhausted. The first emission carries
-    ``kind="start"`` if it is also the final (single-delta) emission.
-
-    Standalone helper for callers that already have an isolated reasoning-only
-    stream; ``stream_completion`` below reuses the same ``ReasoningPart``
-    merge/threshold semantics inline since it consumes a combined
-    content+reasoning stream instead.
-    """
-    part = ReasoningPart(kind="start", text="")
-    pending = 0
-    started = _time.monotonic()
-    emitted = False
-    async for delta in reasoning_iterator:
-        part.merge(delta)
-        pending += len(delta)
-        if pending >= _REASONING_EMIT_THRESHOLD:
-            pending = 0
-            yield part.snapshot()
-            emitted = True
-    if part.text:
-        part.finish(int((_time.monotonic() - started) * 1000))
-        # If nothing was emitted during streaming, this single emission is the
-        # complete part; start-duplicated only otherwise.
-        if not emitted:
-            part.kind = "start"
-        yield part.snapshot()
+def _fold_reasoning_delta(
+    part: ReasoningPart,
+    pending_chars: int,
+    delta: str,
+) -> int:
+    part.merge(delta)
+    return pending_chars + len(delta)
 
 
 @dataclass
@@ -204,10 +173,6 @@ async def stream_completion(
             messages, tools=tools, tool_choice=tool_choice, response_format=response_format
         ):
             stream_chunk_count += 1
-            # Provider retried a failed attempt before producing this chunk.
-            # Surface a transient notice (the frontend auto-hides it) so the
-            # user sees the request hiccuped and recovered instead of an
-            # unexplained pause.
             if getattr(provider, "_retry_notice", False):
                 provider._retry_notice = False
                 yield r.warning(
@@ -215,30 +180,15 @@ async def stream_completion(
                     session_id,
                     code="STREAM_RETRY",
                 )
-            # Reasoning after content began is private trailing chain-of-
-            # thought: the thinking block was already closed the moment the
-            # first content chunk arrived, so any partials emitted here would
-            # never be finalized into a closed block — leaving a dangling
-            # "Thought" block duplicated in the UI timeline. Drop the phase.
             if reasoning and not reasoning_closed:
                 state.reasoning_text += reasoning
-                reasoning_part.merge(reasoning)
-                pending_reasoning_chars += len(reasoning)
-                # Live thinking block (codex ReasoningContentDelta parity): stream
-                # the running reasoning text as it arrives instead of batching
-                # the whole thought to the end of the turn, so the "thinking"
-                # block renders while the model is still reasoning, not after.
+                pending_reasoning_chars = _fold_reasoning_delta(
+                    reasoning_part, pending_reasoning_chars, reasoning
+                )
                 if pending_reasoning_chars >= _REASONING_EMIT_THRESHOLD:
                     pending_reasoning_chars = 0
                     yield r.thinking(reasoning_part.text, session_id, partial=True)
             if content:
-                # Close the thinking block IMMEDIATELY when content begins,
-                # unconditionally: from the first content chunk on, any further
-                # reasoning is private trailing chain-of-thought and is dropped
-                # (see the reasoning branch above). Closing here even when no
-                # reasoning preceded the content (content-before-reasoning
-                # providers) keeps the timeline chronological (thinking ->
-                # message) instead of emitting thinking after the message.
                 if not reasoning_closed and state.reasoning_text.strip():
                     duration_ms = int((_time.monotonic() - started_at) * 1000)
                     deduplicated = _deduplicate_reasoning(state.reasoning_text)
@@ -254,12 +204,6 @@ async def stream_completion(
                 reasoning_closed = True
                 state.response_text += content
                 yield r.message_event(content, session_id, partial=True)
-        # Reasoning is model-internal chain-of-thought. It is never folded into
-        # the assistant message, even when the model produced little or no
-        # content (a "reasoning-only" turn): exposing it as prose leaks private
-        # chain-of-thought into the user-visible transcript. A reasoning-only
-        # turn is surfaced as a separate `thinking` event (kept collapsed in the
-        # UI) and, with no real content, the loop reports an empty response.
         if not reasoning_closed and state.reasoning_text.strip():
             duration_ms = int((_time.monotonic() - started_at) * 1000)
             deduplicated = _deduplicate_reasoning(state.reasoning_text)
@@ -271,8 +215,6 @@ async def stream_completion(
                     (1 - len(deduplicated) / max(len(state.reasoning_text), 1)) * 100,
                 )
                 state.reasoning_text = deduplicated
-            # Final, non-partial emission closes the live thinking block with
-            # the deduplicated text and the total thinking duration.
             yield r.thinking(state.reasoning_text.strip(), session_id, duration_ms=duration_ms)
             reasoning_closed = True
         if state.response_text:

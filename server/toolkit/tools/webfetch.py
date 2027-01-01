@@ -126,20 +126,13 @@ def _extract_pdf_text(data: bytes) -> str:
         return ""
 
 
-# Every outbound request in this module goes through ``secure_fetch`` in
-# ``_transport``, which validates the target against blocked subnets before the
-# request and again on every redirect hop. There is deliberately no second,
-# "simple" fetch path and no flag to opt out of validation: a bypass that is only
-# reachable by passing an argument is a bypass that eventually gets passed.
 
 
 class WebfetchTool(BaseTool):
     name = "webfetch"
     description = (
-        "Fetch a web URL to inspect its content in clean Markdown or text, or download files "
-        "(PDF, image, audio, video, archives, datasets, or any web resource) directly to the workspace "
-        "using 'download_path'. Supports targeted line slicing (start_line, end_line) and in-page "
-        "pattern search (pattern). Never use for local files (use file_read)."
+        "Fetch a URL as Markdown/text or download it to the workspace. "
+        "Supports line windows and in-page pattern search. Use file_read for local files."
     )
     capability_id = "web_fetch"
     read_only = True
@@ -184,17 +177,12 @@ class WebfetchTool(BaseTool):
                 "download_path": {
                     "type": "string",
                     "description": (
-                        "Workspace-relative file or directory path where fetched content should be saved "
-                        "(e.g. 'downloads/report.pdf', 'assets/image.png', 'audio/track.mp3', 'video/clip.mp4'). "
-                        "If a directory is specified (or ends with '/'), the filename is inferred from URL or headers."
+                        "Workspace-relative save path. A directory or trailing '/' infers the filename."
                     ),
                 },
                 "download": {
                     "type": "boolean",
-                    "description": (
-                        "If true, forces saving the fetched content to disk. If download_path is omitted, "
-                        "saves to the workspace using an inferred filename from the URL."
-                    ),
+                    "description": "Save to disk; infer the filename when download_path is omitted.",
                     "default": False,
                 },
                 "overwrite": {
@@ -219,7 +207,7 @@ class WebfetchTool(BaseTool):
                 },
                 "pattern": {
                     "type": "string",
-                    "description": "Text pattern or regex to search inside the document (find_in_page mode)",
+                    "description": "Text pattern or regex to find in the document",
                 },
                 "context_lines": {
                     "type": "integer",
@@ -265,12 +253,6 @@ class WebfetchTool(BaseTool):
                 error=f"Only http/https URLs are supported: {resolved_url}",
             )
 
-        # Validate on every request, before the cache is consulted. A cache hit
-        # performs no network I/O, so this is not about the fetch — it is that a
-        # document which entered the cache while its target was reachable must
-        # stop being served the moment that stops being true (DNS rebound to
-        # loopback, a host re-pointed at the metadata endpoint). The cache is a
-        # content store, never an authority on whether a target is allowed.
         try:
             await validate_url_target(resolved_url)
         except SSRFSecurityError as e:
@@ -278,7 +260,6 @@ class WebfetchTool(BaseTool):
         except ValueError as e:
             return ToolResult(success=False, error=f"Invalid URL: {e}")
 
-        # Check if download is requested
         download_path = (
             params.get("download_path")
             or params.get("save_path")
@@ -330,7 +311,6 @@ class WebfetchTool(BaseTool):
             headers = resp.headers
             resp_url = resp.url
 
-        # Handle file download if requested
         if is_download:
             if download_path:
                 dp = str(download_path).strip()
@@ -422,9 +402,7 @@ class WebfetchTool(BaseTool):
                 },
             )
 
-        # If document not yet in cache, process and populate cache
         if doc is None:
-            # Multimodal image handling
             if content_type.startswith("image/"):
                 b64 = base64.b64encode(body_bytes).decode("ascii")
                 data_uri = f"data:{content_type};base64,{b64}"
@@ -456,7 +434,6 @@ class WebfetchTool(BaseTool):
                     },
                 )
 
-            # Audio handling
             if content_type.startswith("audio/"):
                 doc = cache.put(
                     url=resp_url,
@@ -482,7 +459,6 @@ class WebfetchTool(BaseTool):
                     },
                 )
 
-            # Video handling
             if content_type.startswith("video/"):
                 doc = cache.put(
                     url=resp_url,
@@ -508,7 +484,6 @@ class WebfetchTool(BaseTool):
                     },
                 )
 
-            # PDF handling
             if content_type == "application/pdf" or resp_url.lower().endswith(".pdf"):
                 pdf_text = _extract_pdf_text(body_bytes)
                 suggested = infer_download_filename(resp_url, headers, content_type)
@@ -546,7 +521,6 @@ class WebfetchTool(BaseTool):
                         },
                     )
 
-            # Other binary formats (archives, executables, octet-stream, etc.)
             elif any(
                 b in content_type
                 for b in (
@@ -582,7 +556,6 @@ class WebfetchTool(BaseTool):
                     },
                 )
             else:
-                # HTML, Markdown, or plain text
                 try:
                     text_str = body_bytes.decode("utf-8")
                 except Exception:
@@ -606,7 +579,6 @@ class WebfetchTool(BaseTool):
                     headers=headers,
                 )
 
-        # 2. Mode A: In-page pattern search (find_in_page)
         pattern = params.get("pattern", "").strip() if params.get("pattern") else ""
         if pattern:
             try:
@@ -673,7 +645,6 @@ class WebfetchTool(BaseTool):
                 },
             )
 
-        # 3. Mode B: Line range offset reading
         raw_start = params.get("start_line")
         raw_end = params.get("end_line")
         if raw_start is not None or raw_end is not None:
@@ -717,7 +688,6 @@ class WebfetchTool(BaseTool):
                 },
             )
 
-        # 4. Mode C: Full document reading with visible truncation contract
         try:
             max_chars = int(params.get("max_chars", _DEFAULT_MAX_CHARS))
         except (TypeError, ValueError):

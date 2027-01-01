@@ -1,11 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import * as envModule from '../src/config/environment';
 import {
-  envBool,
-  envFloat,
-  envInt,
-  envStr,
-  readEnvironment,
   ZENITH_BACKEND_URL,
   ZENITH_CONTEXT_ATTENTION,
   ZENITH_CONTEXT_PREPARING,
@@ -42,52 +37,7 @@ describe('environment configuration', () => {
     expect(ZENITH_CONTEXT_REQUIRED).toBeGreaterThan(0);
   });
 
-  it('envStr returns explicit value from constants', () => {
-    expect(envStr('ZENITH_BACKEND_URL')).toBe(ZENITH_BACKEND_URL);
-  });
-
-  it('envInt returns parsed integer from constants', () => {
-    expect(envInt('ZENITH_GIT_TIMEOUT')).toBe(ZENITH_GIT_TIMEOUT);
-  });
-
-  it('envFloat returns parsed float from constants', () => {
-    expect(envFloat('ZENITH_CONTEXT_ATTENTION')).toBe(ZENITH_CONTEXT_ATTENTION);
-  });
-
-  it('envBool returns boolean from process.env', () => {
-    vi.stubEnv('TEST_BOOL_FLAG', 'true');
-    expect(envBool('TEST_BOOL_FLAG')).toBe(true);
-    vi.stubEnv('TEST_BOOL_FLAG', '0');
-    expect(envBool('TEST_BOOL_FLAG')).toBe(false);
-    vi.unstubAllEnvs();
-  });
-
-  it('throws when requesting an undefined key without fallbacks', () => {
-    expect(() => envStr('UNKNOWN_KEY_NOT_IN_ENV')).toThrow(
-      "Required environment variable 'UNKNOWN_KEY_NOT_IN_ENV' is not defined",
-    );
-  });
-
-  it('throws on invalid numeric conversions', () => {
-    vi.stubEnv('TEST_INVALID_NUM', 'not-a-number');
-    expect(() => envInt('TEST_INVALID_NUM')).toThrow('must be a valid number');
-    expect(() => envFloat('TEST_INVALID_NUM')).toThrow('must be a valid number');
-    vi.unstubAllEnvs();
-  });
-
-  it('ignores any fallback parameters passed to getter functions', () => {
-    // If a secondary/fallback value is passed as 2nd param, it must be ignored
-    // @ts-expect-error test fallback ignore
-    const val = envStr('ZENITH_BACKEND_URL', 'http://fallback.invalid');
-    expect(val).toBe(ZENITH_BACKEND_URL);
-  });
-
   it('does not export readDotEnv', () => {
     expect('readDotEnv' in envModule).toBe(false);
-  });
-
-  it('readEnvironment returns full environment map without .env files', () => {
-    const env = readEnvironment();
-    expect(env.ZENITH_BACKEND_URL).toBe(ZENITH_BACKEND_URL);
   });
 });

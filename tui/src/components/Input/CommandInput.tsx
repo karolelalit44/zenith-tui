@@ -1,13 +1,11 @@
 import { Box, type Key, Text } from 'ink';
 import React, { useCallback } from 'react';
 import { FOOTER_EDGE_PAD } from '../../constants/layout';
-import { SESSION_STATUS_DEFAULTS } from '../../constants/statusDefaults';
 import { useProvider } from '../../hooks/useProvider';
 import { useTerminalDimensions } from '../../hooks/useTerminalDimensions';
 import { getActiveGitBranch } from '../../services/git';
 import { useTheme } from '../../theme/ThemeContext';
-import type { ScenarioMode } from '../../types';
-import type { FileAttachment } from '../../types/scenario';
+import type { FileAttachment, ScenarioMode } from '../../types/scenario';
 import { expandPastedMarkers } from '../../utils/pasteTracker';
 import { formatBytes } from '../../utils/text';
 import { ComposerFooter } from './ComposerFooter';
@@ -28,9 +26,9 @@ interface CommandInputProps {
   historyUp?: () => string | undefined;
   historyDown?: () => string | undefined;
   mode?: ScenarioMode;
-  /** Cumulative run/API token usage (telemetry). */
+
   runTokens?: number;
-  /** Composed-context occupancy percent (0-100). */
+
   contextPercent?: number;
   workspaceName?: string;
   gitBranch?: string;
@@ -42,7 +40,7 @@ interface CommandInputProps {
   scrollUp?: (lines?: number) => void;
   scrollDown?: (lines?: number) => void;
   slashMenuOpen?: boolean;
-  /** Whether Calm Mode is active. */
+
   calmMode?: boolean;
 }
 
@@ -63,7 +61,7 @@ export const CommandInput: React.FC<CommandInputProps> = React.memo(
     calmMode,
     runTokens,
     contextPercent,
-    workspaceName = SESSION_STATUS_DEFAULTS.workspaceName,
+    workspaceName = '',
     gitBranch,
     onCancel,
     onOpenHelp,
@@ -92,12 +90,6 @@ export const CommandInput: React.FC<CommandInputProps> = React.memo(
           if (key.upArrow || key.downArrow || isEnter || key.tab || key.escape) return true;
           return false;
         }
-        // Arrows scroll the transcript only when the composer is empty. With a draft
-        // present they belong to the editor: MultiLineTextInput maps them to
-        // history recall and cursor line movement, and intercepting here would
-        // break both. PgUp/PgDn are deliberately absent - useTerminalKeyboard
-        // already owns them, and Ink dispatches every keypress to all active
-        // useInput hooks, so binding them here too would scroll twice per press.
         if (running && !value.trim()) {
           if (key.upArrow && scrollUp) {
             scrollUp(3);
@@ -204,7 +196,7 @@ export const CommandInput: React.FC<CommandInputProps> = React.memo(
           paddingX={1}
           paddingY={0}
         >
-          {/* Attachment Dock */}
+          {}
           {attachments.length > 0 && (
             <Box flexDirection="row" flexWrap="wrap" marginBottom={1} alignItems="center">
               {attachments.map((att, idx) => {

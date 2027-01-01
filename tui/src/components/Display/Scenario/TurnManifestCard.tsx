@@ -37,7 +37,6 @@ interface TreeNode {
   file?: TreeFile;
 }
 
-/** Build a nested directory tree from relative file paths. */
 function buildTree(files: TreeFile[]): TreeNode {
   const root: TreeNode = { name: '', children: new Map() };
   for (const file of files) {
@@ -65,7 +64,6 @@ const KIND_ICON: Record<
   modified: { icon: '✎ ', color: (t) => t.colors.status.info },
 };
 
-/** Render a directory tree with branch connectors and right-aligned sizes. */
 function renderChildren(
   node: TreeNode,
   prefix: string,
@@ -111,9 +109,6 @@ function renderChildren(
 export const TurnManifestCard: React.FC<TurnManifestCardProps> = React.memo(({ event }) => {
   const { theme } = useTheme();
 
-  // A run with zero file activity has nothing to show — the
-  // SuccessCard status row already says done. Rendering the empty card
-  // produced the meaningless "Turn paused/complete no changes" noise.
   const hasFiles = (event.created && event.created.length > 0) || (event.modified && event.modified.length > 0);
   const hasRemaining = event.remaining && event.remaining.length > 0;
   if (!hasFiles && !hasRemaining) {

@@ -23,12 +23,6 @@ logger = logging.getLogger(__name__)
 
 
 def _pattern_is_unscoped(pattern: str) -> bool:
-    """True when the pattern is not pinned to a named top-level directory.
-
-    ``**/*.py``, ``*`` and ``**/*`` sweep the whole workspace; ``tui/**/*`` is
-    scoped. Unscoped patterns that over-match get a directory summary so the
-    structure is visible even when the file list truncates (P4.2).
-    """
     first = pattern.split("/", 1)[0]
     return first in ("*", "**")
 
@@ -114,7 +108,7 @@ class GlobTool(BaseTool):
             return ToolResult(
                 success=False,
                 error=f"Search path not found: {search_path}. {hint['hint']}",
-                metadata=hint,
+                metadata=dict(hint),
             )
 
         try:
@@ -142,11 +136,6 @@ class GlobTool(BaseTool):
             for file_name in files:
                 file_path = Path(file_name)
                 if not file_path.is_absolute():
-                    # Resolve against the root the backend was actually invoked
-                    # with. Probing a second base and taking whichever happens to
-                    # exist made the result — and the ignore decision computed
-                    # from it — depend on filesystem layout rather than on the
-                    # search the caller asked for.
                     candidate = search_path / file_path
                     if candidate.exists():
                         file_path = candidate
@@ -162,8 +151,6 @@ class GlobTool(BaseTool):
                 try:
                     relative_path = file_path.resolve().relative_to(base)
                 except ValueError:
-                    # Outside the workspace: not ours to report, and reporting it
-                    # would leak a path the ignore rules never got to judge.
                     logger.info("glob dropped out-of-workspace result: %s", file_path)
                     continue
                 if not matcher.is_ignored(relative_path):

@@ -71,9 +71,9 @@ export interface UseAutocompleteReturn {
   input: string;
   showAutocomplete: boolean;
   showFilePicker: boolean;
-  /** The current folder being browsed in the picker ('' = workspace root). */
+
   pickerPath: string;
-  /** The initial filter seed for the picker (mid-text @ prefix). */
+
   pickerQuery: string;
   handleInputChange: (val: string, cursor?: number) => void;
   handleAutocompleteSelect: (cmd: string) => void;
@@ -187,18 +187,13 @@ export function useAutocomplete(): UseAutocompleteReturn {
 
   const insertFilePath = useCallback(
     (relPath: string, kind: 'file' | 'folder' = 'file') => {
-      // Replace the active @mention token at the cursor with the inline @path,
-      // preserving all other surrounding text. If there is no active token (edge
-      // case), insert the mention at the cursor.
       const cur = cursorRef.current;
       const mention = activeMentionAtOffset(input, cur);
       let size = 0;
       try {
         const stat = fs.statSync(path.resolve(relPath));
         size = kind === 'folder' ? stat.size : stat.size;
-      } catch {
-        /* size unknown */
-      }
+      } catch {}
       if (mention) {
         const { value, end } = replaceMention(input, mention, relPath);
         setInput(value);

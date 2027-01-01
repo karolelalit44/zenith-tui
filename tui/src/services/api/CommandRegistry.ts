@@ -32,10 +32,6 @@ export interface CommandDef {
   run: (ctx: CommandRunContext) => void;
 }
 
-/**
- * Single source of truth for both the `/` autocomplete and the ctrl+p command
- * palette.
- */
 export const commandRegistry: CommandDef[] = [
   {
     id: 'help',

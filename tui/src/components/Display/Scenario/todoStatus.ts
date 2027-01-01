@@ -3,29 +3,10 @@ import React from 'react';
 import type { Theme } from '../../../theme/types';
 import type { TodoStatus } from '../../../types/scenario';
 
-/** Serial column width for the positional 1,2,3 numbers. */
 export const TODO_SN_WIDTH = 4;
 
-/** Status column width for the bracketed status glyph (e.g. [✓], [ ], [◐]). */
 export const TODO_STATUS_WIDTH = 4;
 
-const TODO_STATUS_SYMBOL: Record<TodoStatus, string> = {
-  todo: '[ ]',
-  in_progress: '[◐]',
-  done: '[✓]',
-  blocked: '[✗]',
-  cancelled: '[✗]',
-};
-
-/**
- * Symbol for the status column. Unknown wire values (the transport casts
- * without an allowlist) fall back to pending [ ] so the cell never blanks.
- */
-export function todoStatusSymbol(status: TodoStatus): string {
-  return TODO_STATUS_SYMBOL[status] ?? '[ ]';
-}
-
-/** Color for the status symbol; unknown wire values fall back to dim. */
 export function todoStatusColor(status: TodoStatus, colors: Theme['colors']): string {
   switch (status) {
     case 'done':

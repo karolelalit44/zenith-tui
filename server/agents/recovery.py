@@ -51,6 +51,14 @@ class RecoverableAgentLoop:
     def last_error(self) -> str | None:
         return self._last_error
 
+    @property
+    def _salvage_instruction(self) -> str:
+        return self.agent._salvage_instruction
+
+    @_salvage_instruction.setter
+    def _salvage_instruction(self, value: str) -> None:
+        self.agent._salvage_instruction = value
+
     async def process_prompt(
         self,
         prompt: str,

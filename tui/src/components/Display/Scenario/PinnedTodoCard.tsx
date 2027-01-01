@@ -33,20 +33,15 @@ export const PinnedTodoCard: React.FC<PinnedTodoCardProps> = React.memo(
     const all = event.board ?? [];
     if (all.length === 0) return null;
 
-    // When pending, no items are truly confirmed — show 0% to avoid
-    // false-completeness (the requested statuses are NOT tool-verified).
     const doneCount = pending ? 0 : all.filter((t) => t.status === 'done').length;
     const totalCount = all.length;
     const percent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
 
-    // Build progress bar: e.g. [██████░░░░]
     const clampedPercent = Math.max(0, Math.min(100, percent));
     const rawFilled = Math.round((clampedPercent / 100) * PROGRESS_BAR_WIDTH);
     const filledWidth = Math.max(0, Math.min(PROGRESS_BAR_WIDTH, rawFilled));
     const emptyWidth = PROGRESS_BAR_WIDTH - filledWidth;
 
-    // Limit visible items to MAX_TODO_ROWS (shared with the in-stream board so
-    // both surfaces render the same board the same way)
     const items = all.slice(0, MAX_TODO_ROWS);
     const hiddenCount = all.length - items.length;
 
@@ -55,7 +50,6 @@ export const PinnedTodoCard: React.FC<PinnedTodoCardProps> = React.memo(
 
     const countStr = `(${doneCount}/${totalCount})`;
     const fullSuffix = pending ? ' · awaiting tool result' : '';
-    // Only show full suffix when terminal has enough room (>= 60 cols) to prevent wrapping
     const statusSuffix = contentWidth >= 60 ? fullSuffix : '';
     const percentStr = `${percent}%${statusSuffix}`;
 
@@ -76,7 +70,7 @@ export const PinnedTodoCard: React.FC<PinnedTodoCardProps> = React.memo(
 
     return (
       <Box flexDirection="column" width={contentWidth}>
-        {/* Top border with embedded title, ratio, horizontal rule, progress bar, and percentage */}
+        {}
         <Box flexDirection="row" width={contentWidth} backgroundColor={colors.code.background}>
           <Box flexShrink={0}>
             <Text color={borderColor}>╭─ </Text>
@@ -104,7 +98,7 @@ export const PinnedTodoCard: React.FC<PinnedTodoCardProps> = React.memo(
           </Box>
         </Box>
 
-        {/* Box body: left & right borders, bottom border with rounded corners */}
+        {}
         <Box
           flexDirection="column"
           width={contentWidth}
@@ -115,7 +109,7 @@ export const PinnedTodoCard: React.FC<PinnedTodoCardProps> = React.memo(
           paddingX={1}
           paddingY={0}
         >
-          {/* Live sub-stage execution line when running (hidden while pending) */}
+          {}
           {isRunning && activeActivity && !pending && (
             <Box flexDirection="row" alignItems="center" marginTop={0} paddingLeft={1}>
               <Text color={colors.status.accent} bold>
@@ -133,7 +127,7 @@ export const PinnedTodoCard: React.FC<PinnedTodoCardProps> = React.memo(
             </Box>
           )}
 
-          {/* Task rows: serial | title | status symbol only */}
+          {}
           <Box flexDirection="column" marginTop={0}>
             {items.map((item: TodoItem, idx: number) => (
               <Box key={item.id} flexDirection="row" width="100%" alignItems="center">

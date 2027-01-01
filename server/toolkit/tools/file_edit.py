@@ -32,9 +32,6 @@ logger = logging.getLogger(__name__)
 
 _BOM = b"\xef\xbb\xbf"
 
-# Match ladders, tried in order. Each entry is (label, key) where ``key``
-# normalizes one line for comparison. "exact" keeps the historical behaviour of
-# comparing the whole normalized blob; the rest progressively relax whitespace.
 _MATCH_LADDER: tuple[tuple[str, str], ...] = (
     ("exact", ""),
     ("trimmed", "rstrip"),
@@ -43,14 +40,6 @@ _MATCH_LADDER: tuple[tuple[str, str], ...] = (
 
 
 def _line_count(text: str) -> int:
-    """How many lines a body of text occupies.
-
-    A trailing newline terminates the last line; it does not begin a new one.
-    Counting it as a line would report a 5-line file as 7 lines, which is the
-    same off-by-one the read tool was corrected for — and a receipt that
-    overstates the file size is worse than no receipt, because the model
-    trusts it over its own re-read.
-    """
     if not text:
         return 0
     count = text.count("\n")
@@ -60,19 +49,6 @@ def _line_count(text: str) -> int:
 def _line_range_spans(
     original: str, start_line: Any, end_line: Any
 ) -> tuple[list[tuple[int, int]], str]:
-    """Char spans for a 1-based inclusive line range, plus an error string.
-
-    Positional addressing exists because content-addressed editing has a real
-    failure mode: to change line 147 the model must first read it and then
-    reproduce its bytes exactly, including indentation, trailing whitespace and
-    any invisible characters. Get one of those wrong and the edit is rejected,
-    which sends the model to ``sed`` or a Python one-liner instead — a shell
-    escape that a dedicated file tool was supposed to make unnecessary.
-
-    The span deliberately excludes the terminator that follows the last
-    replaced line, so the rest of the file keeps its own line endings and
-    blank-line runs byte for byte, exactly as a content-matched edit does.
-    """
     if start_line is None:
         return [], (
             "start_line is required when addressing by position. "
@@ -115,11 +91,6 @@ def _line_range_spans(
 
     start = sum(len(line) for line in lines[: first - 1])
     end = sum(len(line) for line in lines[:last])
-    # Back off the terminator that closes the last replaced line. _splice_text
-    # only re-terminates the replacement when the span reaches EOF, so leaving
-    # the terminator inside the span would drop it and glue the replacement onto
-    # whatever follows. Excluding it keeps the untouched text at `end` supplying
-    # the line break, which is what preserves the surrounding file byte for byte.
     if end > start:
         end -= len(line_terminator(lines[last - 1]))
     return [(start, end)], ""
@@ -133,21 +104,6 @@ def _edit_receipt(
     new_text: str,
     match_kind: str,
 ) -> str:
-    """The model-visible confirmation for a completed edit.
-
-    An edit used to report only ``Edited <path>``. That is not a receipt: it
-    cannot be distinguished from a no-op, it says nothing about *where* the
-    change landed, and it hides the fact that a loosened rung of the match
-    ladder was used. The model therefore had no way to confirm its intent
-    without re-reading the file — which defeats the point of a self-verifying
-    tool call and is exactly what pushes an agent toward a redundant re-read.
-
-    The receipt states where the change landed, how many lines were added and
-    removed, which match rung fired, and the resulting file size. It is
-    deliberately a receipt and not a diff: any non-trivial diff would be
-    truncated here, and the full unified diff already reaches the user through
-    the event metadata at no token cost.
-    """
     first_start = min(s for s, _ in spans)
     last_end = max(e for _, e in spans)
     start_line = original.count("\n", 0, first_start) + 1
@@ -156,9 +112,6 @@ def _edit_receipt(
     removed = sum(original[s:e].count("\n") + 1 for s, e in spans if original[s:e])
     added = _line_count(replacement) * len(spans)
 
-    # A line-range edit is a different addressing mode, not a loosened match.
-    # Labelling it "loosened" would tell the model its positional request was
-    # fuzzy-matched, which is a different and misleading claim.
     if match_kind == "line_range":
         rung = "addressed by line range"
     elif match_kind == "exact":
@@ -202,11 +155,6 @@ def _norm_line(line: str, mode: str) -> str:
 
 
 def _exact_spans(haystack: str, needle: str) -> list[tuple[int, int]]:
-    """Every substring occurrence of *needle*, as char spans.
-
-    Substring (not whole-line) matching is deliberate: it is what lets the model
-    replace a fragment in the middle of a line.
-    """
     spans: list[tuple[int, int]] = []
     start = 0
     while True:
@@ -218,12 +166,6 @@ def _exact_spans(haystack: str, needle: str) -> list[tuple[int, int]]:
 
 
 def _line_spans(haystack: str, needle: str, mode: str) -> list[tuple[int, int]]:
-    """Every whole-line window equal to *needle* under *mode*, as char spans.
-
-    The span covers the matched lines and the newlines between them but not the
-    newline that follows the last one, so a line replacement leaves the file's
-    line structure intact.
-    """
     hay_lines = haystack.split("\n")
     old_lines = needle.split("\n")
     width = len(old_lines)
@@ -240,14 +182,6 @@ def _line_spans(haystack: str, needle: str, mode: str) -> list[tuple[int, int]]:
 
 
 def _splice_text(original: str, start: int, end: int, replacement: str) -> str:
-    """Replace ``original[start:end]``, re-terminating *replacement* locally.
-
-    Everything outside the replaced range is copied verbatim, so per-line
-    endings, blank-line runs and the trailing-newline state of the rest of the
-    file are preserved exactly. Only a replacement that lands at EOF needs to
-    close its own last line; otherwise the untouched text starting at *end*
-    already supplies the line break, and adding another would double it.
-    """
     term = local_terminator(original, start)
     tail_newline = end >= len(original) and original.endswith(("\n", "\r"))
     inserted = terminated(replacement, term, tail_newline=tail_newline)
@@ -359,8 +293,6 @@ class FileEditTool(BaseTool):
                         ),
                     )
 
-                # Match on CRLF-normalized text so LF `old_content` still matches a
-                # CRLF file, then map every span back onto the original bytes.
                 expected = params.get(EXPECTED_HASH_PARAM)
                 if expected:
                     actual = hashlib.sha256(raw).hexdigest()
@@ -427,7 +359,6 @@ class FileEditTool(BaseTool):
                         ),
                     )
 
-                # Apply back-to-front so earlier spans keep their offsets valid.
                 new_text = original
                 for start, end in reversed(spans):
                     new_text = _splice_text(new_text, start, end, new)
@@ -435,9 +366,6 @@ class FileEditTool(BaseTool):
                 out_bytes = (_BOM if has_bom else b"") + new_text.encode("utf-8")
                 resolved.write_bytes(out_bytes)
 
-                # Read slices are cached per absolute path, so invalidation is
-                # global and unconditional: a write from a delegated, background
-                # or resumed session must still invalidate the primary session.
                 evict_read_cache_path(str(resolved))
                 session_id = current_tool_session_id.get() or ""
                 if session_id:

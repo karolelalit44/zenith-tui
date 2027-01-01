@@ -48,7 +48,7 @@ class UpdateChunk:
 
 @dataclass
 class PatchHunk:
-    action: str  # "add", "delete", "update"
+    action: str
     path: str
     move_to: str | None = None
     content: str | None = None
@@ -57,11 +57,9 @@ class PatchHunk:
 
 def _strip_envelope(patch_text: str) -> list[str]:
     text = patch_text.strip()
-    # Strip markdown code fences if wrapped
     m_fence = re.match(r"^```(?:diff|patch)?\s*\n([\s\S]*?)\n```$", text, re.IGNORECASE)
     if m_fence:
         text = m_fence.group(1).strip()
-    # Strip heredoc if wrapped
     m_heredoc = re.match(
         r"^(?:cat\s+)?<<['\"]?(\w+)['\"]?\s*\n([\s\S]*?)\n\1\s*$", text
     )
@@ -83,7 +81,6 @@ def _strip_envelope(patch_text: str) -> list[str]:
     if begin_idx != -1:
         return lines[begin_idx + 1 :]
 
-    # If markers not present, look for the first file directive
     first_directive = -1
     for i, line in enumerate(lines):
         s = line.strip()
@@ -195,16 +192,10 @@ def parse_patch(patch_text: str) -> list[PatchHunk]:
                         end_of_file=end_of_file,
                     )
                 )
-            if not chunks:
-                # A move with no hunk is a pure rename. Requiring a content
-                # change to rename a file meant the only way to express one was
-                # a hunk whose context line and replacement line are identical —
-                # undocumented, fragile, and undiscoverable from the error, which
-                # claimed at least one '@@' was required.
-                if not move_to:
-                    raise ValueError(
-                        f"Invalid update hunk for '{path}': expected at least one '@@' chunk"
-                    )
+            if not chunks and not move_to:
+                raise ValueError(
+                    f"Invalid update hunk for '{path}': expected at least one '@@' chunk"
+                )
             hunks.append(
                 PatchHunk(action="update", path=path, move_to=move_to, chunks=chunks)
             )
@@ -256,11 +247,6 @@ def _seek(
     start: int,
     eof: bool = False,
 ) -> int:
-    """First position in *order* whose line window matches *pattern*.
-
-    Comparators are tried in order of decreasing strictness, so an exact
-    whitespace match always wins over a normalized one.
-    """
     if not pattern:
         return -1
     comparators = [
@@ -285,15 +271,6 @@ def _seek(
 def _narrow_unchanged_context(
     old_lines: list[str], new_lines: list[str]
 ) -> int:
-    """Strip context lines a chunk quotes but does not change.
-
-    Exact equality only, so a line the model deliberately re-indented is still
-    rewritten. Leaving the matches in place means their original terminators
-    survive verbatim, which is what stops a one-hunk patch from restyling a file
-    that mixes LF and CRLF. Never empties both sides, so a chunk that really
-    does delete every line still deletes them. Returns the number of leading
-    lines dropped, which shifts the replaced range's start.
-    """
     lead = 0
     while len(old_lines) > 1 and len(new_lines) > 1 and old_lines[0] == new_lines[0]:
         old_lines.pop(0)
@@ -308,13 +285,6 @@ def _narrow_unchanged_context(
 def derive_updated_lines(
     path: str, chunks: list[UpdateChunk], physical: list[str]
 ) -> list[str]:
-    """Apply *chunks* to *physical* and return the new physical lines.
-
-    Lines are tracked by their index into *physical* rather than by value, so
-    every line the patch does not touch is re-emitted byte-for-byte. That keeps
-    per-line endings (including files that mix LF and CRLF) intact instead of
-    normalizing the whole file to one style.
-    """
     bodies = [line_body(line) for line in physical]
     order: list[int] = list(range(len(physical)))
 
@@ -332,8 +302,6 @@ def derive_updated_lines(
             search_start = ctx_found
 
         if not chunk.old_lines:
-            # Append-only hunk: no line is replaced, so the inserted group sits
-            # after the last line and inherits that line's ending.
             replacements.append(
                 (
                     len(order),
@@ -362,8 +330,6 @@ def derive_updated_lines(
         consumed = len(old_lines)
         lead = _narrow_unchanged_context(old_lines, new_lines)
         start = found + lead
-        # Inherit the ending of the line being replaced so a patched line keeps
-        # the style of the line it took the place of.
         term_hint = (
             line_terminator(physical[order[start]])
             if start < len(order) and isinstance(order[start], int)
@@ -378,8 +344,6 @@ def derive_updated_lines(
     ):
         slots[start : start + remove_count] = [(insert_lines, term_hint)]
 
-    # An inserted group takes the ending already in force around it, and the
-    # file's trailing-newline state is carried by the surviving last line.
     eof_newline = bool(physical) and line_terminator(physical[-1]) != ""
     out: list[str] = []
     for i, slot in enumerate(slots):
@@ -396,8 +360,6 @@ def derive_updated_lines(
         term = term_hint or prev_term or next_term or dominant_terminator(physical)
         tail_newline = bool(next_term) or i < len(slots) - 1 or eof_newline
         if insert_lines and out and not prev_term:
-            # The last surviving line ended at EOF with no terminator, so the
-            # first inserted line would be glued onto it. Close it first.
             out[-1] += term
         out.extend(
             terminated("\n".join(insert_lines), term, tail_newline=tail_newline)
@@ -406,12 +368,6 @@ def derive_updated_lines(
 
 
 def _diff_counts(diff: str) -> tuple[int, int]:
-    """``(added, removed)`` line counts read back off a rendered unified diff.
-
-    Counting the diff that is already produced keeps the receipt consistent
-    with what the user interface renders, and avoids diffing the same pair of
-    texts a second time. ``+++``/``---`` are file headers, not content.
-    """
     added = removed = 0
     for line in diff.splitlines():
         if line.startswith("+") and not line.startswith("+++"):
@@ -422,18 +378,6 @@ def _diff_counts(diff: str) -> tuple[int, int]:
 
 
 def _patch_receipt(operations: list[dict[str, Any]]) -> str:
-    """The model-visible confirmation for a completed patch.
-
-    A bare list of affected paths is not a receipt. It does not say which
-    operation ran against each file, it does not distinguish an addition from
-    a rewrite, and it gives the model nothing to check its intent against. A
-    model that cannot tell a rename from a rewrite has to re-read every touched
-    file to find out, which is both expensive and unreliable.
-
-    Each line carries the operation, the path, and the line delta. A move is
-    reported as a move, because the source path ceasing to exist is the most
-    consequential part of it and a plain "M old" would hide that.
-    """
     lines: list[str] = []
     for op in operations:
         added, removed = op.get("added", 0), op.get("removed", 0)
@@ -463,15 +407,6 @@ _MARKERS = (
 
 
 def _directive_kind(line: str) -> str | None:
-    """The patch directive a line opens, or ``None`` if it is not one.
-
-    A directive is recognised only at column zero. Testing ``line.strip()``
-    instead means a code line that merely *contains* asterisks — a docstring
-    line, a ``/* *** note */`` comment, a bold markdown line quoted inside a
-    test fixture — silently terminates the enclosing hunk, and the patch then
-    fails to apply for a reason that has nothing to do with what the model
-    wrote. Indented occurrences are content, which is how a human reads them.
-    """
     if not line.startswith("***"):
         return None
     for marker in _MARKERS:
@@ -526,7 +461,6 @@ class ApplyPatchTool(BaseTool):
         if not hunks:
             return ToolResult(success=False, error="Patch contains no file operations")
 
-        # Phase 1: Dry run validation and derivation
         prepared_operations: list[dict[str, Any]] = []
         combined_diffs: list[str] = []
         matcher = get_matcher(workspace_root)
@@ -538,8 +472,6 @@ class ApplyPatchTool(BaseTool):
                     success=False,
                     error=path_rejection_error(hunk.path, workspace_root) or "Path rejected.",
                 )
-            # Ignored paths are invisible to every other tool, so a patch must
-            # not be able to create, rewrite or delete them.
             if blocked_as_missing(matcher, hunk.path):
                 return ToolResult(success=False, error=mutation_refusal(hunk.path))
             if hunk.move_to and blocked_as_missing(matcher, hunk.move_to):
@@ -614,9 +546,6 @@ class ApplyPatchTool(BaseTool):
                             error=path_rejection_error(hunk.move_to, workspace_root)
                             or "Move destination rejected.",
                         )
-                    # A move onto an occupied path silently destroyed whatever
-                    # was there. The rename is refused instead, and the refusal
-                    # names the file that is in the way so the model can act.
                     if move_resolved.exists() and move_resolved != resolved:
                         return ToolResult(
                             success=False,
@@ -642,8 +571,6 @@ class ApplyPatchTool(BaseTool):
                         ),
                     )
 
-                # Match on logical lines but keep every untouched physical line
-                # verbatim, so a file mixing LF and CRLF is not restyled wholesale.
                 physical = split_physical_lines(original_text)
                 if hunk.chunks:
                     try:
@@ -656,8 +583,6 @@ class ApplyPatchTool(BaseTool):
                             error=f"Patch hunk failed for {hunk.path}: {e}",
                         )
                 else:
-                    # Pure rename: content is carried across untouched, byte for
-                    # byte, rather than being decoded and re-encoded.
                     updated_physical = physical
 
                 final_text = "".join(updated_physical)
@@ -689,15 +614,9 @@ class ApplyPatchTool(BaseTool):
                     }
                 )
 
-        # Phase 2: Execute atomic mutations on disk
         session_id = current_tool_session_id.get() or ""
         affected_files: list[str] = []
 
-        # Rollback ledger. Every path this patch will touch is snapshotted during
-        # the dry run, so a failure part-way through can put the workspace back
-        # exactly as it was. Reporting failure while leaving hunks 1..n applied
-        # is worse than failing: the model retries a patch whose hunks are already
-        # on disk and then fails on context mismatch.
         snapshots: list[tuple[Path, bytes | None]] = []
         for op in prepared_operations:
             for path in (op["resolved"], op.get("move_resolved")):
@@ -708,7 +627,6 @@ class ApplyPatchTool(BaseTool):
                 snapshots.append((path, path.read_bytes() if path.exists() else None))
 
         def pre_image(path: Path) -> bytes | None:
-            """The snapshot taken for ``path`` during phase 1, or None."""
             for candidate, original_bytes in snapshots:
                 if candidate == path:
                     return original_bytes
@@ -826,13 +744,8 @@ class ApplyPatchTool(BaseTool):
             restored, unrestored = _rollback()
             for path, _ in snapshots:
                 evict_read_cache_path(str(path))
-            # The rollback narrative is the actionable part and must survive
-            # verbatim; the underlying exception is re-rendered as a classified
-            # description so the model is not handed a raw errno string.
             reason = describe(e, action="apply the patch")
             if unrestored:
-                # Never let a partial restore read as a clean failure: the model
-                # would retry a patch whose hunks may already be on disk.
                 detail = (
                     f"{reason}. "
                     f"ROLLBACK INCOMPLETE — {len(restored)} file(s) were restored, but these "

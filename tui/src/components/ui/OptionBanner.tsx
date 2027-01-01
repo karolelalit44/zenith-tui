@@ -40,7 +40,14 @@ export function OptionBanner<T = string>({
   );
 
   useInput(
-    (_input, key) => {
+    (input, key) => {
+      if (/^[1-9]$/.test(input)) {
+        const selected = Number(input) - 1;
+        if (selected >= 0 && selected < options.length) {
+          onSelect(options[selected].value);
+        }
+        return;
+      }
       if (key.leftArrow) {
         move(-1);
         return;

@@ -1,5 +1,7 @@
 """Session busy/idle status contract persisted by the storage layer."""
 
+import pytest
+
 from server.domain.session import RunStatus, Session
 
 
@@ -79,3 +81,35 @@ class TestSessionHelpers:
         assert d["title"] == "T"
         assert d["status"] == "idle"
         assert "created_at" in d
+
+
+@pytest.mark.asyncio
+async def test_child_creation_rolls_back_idle_when_parent_link_fails():
+    from server.sessions.child import create_crewmate_child_session
+
+    class _Repo:
+        def __init__(self):
+            self.created = []
+            self.updated = []
+
+        async def get(self, session_id):
+            if session_id == "parent-1":
+                return Session(id="parent-1", title="Parent")
+            return next((item for item in self.created if item.id == session_id), None)
+
+        async def create(self, session):
+            self.created.append(session)
+            return session
+
+        async def update(self, session):
+            self.updated.append(session)
+            if session.id == "parent-1":
+                raise RuntimeError("parent update failed")
+            return session
+
+    repo = _Repo()
+    child_id = await create_crewmate_child_session("parent-1", repo)
+
+    assert child_id != "parent-1"
+    child = repo.created[0]
+    assert child.run_status.value == "idle"

@@ -1,7 +1,7 @@
 import { Box, Text, useInput } from 'ink';
 import React, { Component, type ErrorInfo, type ReactNode, useState } from 'react';
 import { useTheme } from '../../theme/ThemeContext';
-import { RoundedBox } from './RoundedBox';
+import { RoundedBox } from './RoundedBox/RoundedBox';
 
 interface Props {
   children: ReactNode;
@@ -19,15 +19,6 @@ interface ErrorFallbackProps {
   onRetry: () => void;
 }
 
-/**
- * Ink's `useInput` throws when stdin is not a TTY (raw mode unsupported). If the
- * error fallback itself uses `useInput`, a headless run re-throws inside the
- * boundary -> getDerivedStateFromError -> fallback -> throw... until React bails
- * out with "Maximum update depth exceeded" and the whole TUI dies.
- *
- * Fix: pick the fallback once at module load — interactive (useInput) only when
- * stdin is a real TTY, otherwise a static, hook-free panel that cannot re-throw.
- */
 const IS_INTERACTIVE_INPUT = typeof process !== 'undefined' && process.stdin?.isTTY === true;
 
 const StaticErrorFallback: React.FC<ErrorFallbackProps> = ({ error }) => {
@@ -110,10 +101,6 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error(error, info.componentStack);
-    // Capture the component stack exactly once. Calling setState again after the
-    // boundary is already showing the fallback re-renders it; if that render
-    // throws (e.g. no raw-mode stdin) the boundary catches it again and we loop
-    // until React reports "Maximum update depth exceeded".
     if (!this.infoCaptured) {
       this.infoCaptured = true;
       this.setState({ errorInfo: info });

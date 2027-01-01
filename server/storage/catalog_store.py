@@ -1,14 +1,7 @@
-"""zenith_catalog.json — the provider/model catalog in a single file.
+"""Single-file provider/model catalog (`zenith_catalog.json`).
 
-The catalog lives in ONE JSON document whose ``providers`` list matches the
-``builtin_seed.PROVIDERS`` shape (each provider object carries its own nested
-``models`` array). This replaces the legacy two-file split
-(``providers.json`` + ``models.json``).
-
-Builtin rows refresh when ``SEED_VERSION`` increases; user rows are never
-touched by upgrades. Secrets are structurally rejected here (decision D5).
-Runtime state (keys, active ids, per-provider settings) belongs in
-``user_profile.json`` — never in the catalog.
+Builtin rows refresh when `SEED_VERSION` increases; user rows survive upgrades.
+Secrets are rejected here and stored exclusively in `user_profile.json`.
 """
 
 from __future__ import annotations
@@ -30,6 +23,23 @@ _cache: dict[str, dict] = {}
 _cache_mtime: dict[str, float] = {}
 
 _FORBIDDEN_KEYS = {"apiKey", "apiKeyValue", "api_key", "secret", "token"}
+_SECRET_NORMS = {
+    "apikey",
+    "apikeyvalue",
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "pwd",
+    "privatekey",
+    "clientsecret",
+    "auth",
+    "authorization",
+    "bearer",
+    "credentials",
+    "accesskey",
+    "secretkey",
+}
 
 
 class CatalogValidationError(ValueError):
@@ -45,7 +55,6 @@ def _validate_no_secrets(entry: dict, where: str) -> None:
 
 
 def _catalog_document() -> dict:
-    """Fresh single-file catalog — a deep copy of the builtin seed."""
     return {
         "version": CATALOG_VERSION,
         "seedVersion": builtin_seed.SEED_VERSION,
@@ -53,11 +62,7 @@ def _catalog_document() -> dict:
     }
 
 
-# ── reads ─────────────────────────────────────────────────────────────
-
-
 def read_catalog_doc(home: StorageHome) -> dict:
-    """The full catalog document: ``{version, seedVersion, providers: [...]}``."""
     doc = read_json(home.catalog_path, None)
     if not isinstance(doc, dict) or not isinstance(doc.get("providers"), list):
         return {
@@ -69,13 +74,11 @@ def read_catalog_doc(home: StorageHome) -> dict:
 
 
 def read_providers(home: StorageHome) -> dict[str, dict]:
-    """All provider entries keyed by id (each with a nested ``models`` list)."""
     providers = read_catalog_doc(home).get("providers", [])
     return {str(p["id"]): p for p in providers if isinstance(p, dict) and p.get("id")}
 
 
 def read_model_entries(home: StorageHome) -> dict[str, dict]:
-    """Every model flattened across providers, keyed by composite ``key``."""
     out: dict[str, dict] = {}
     for provider in read_catalog_doc(home).get("providers", []):
         if not isinstance(provider, dict):
@@ -166,51 +169,27 @@ def _model_runtime_shape(entry: dict) -> dict:
         "name": entry.get("name", ""),
         "description": entry.get("description", ""),
         "context_window": int(entry.get("contextWindow", 128000)),
-        "parameters": entry.get("parameters"),
-        "architecture": entry.get("architecture"),
-        "input_modalities": entry.get("inputModalities", []),
-        "output_modalities": entry.get("outputModalities", []),
-        "tags": entry.get("tags", []),
         "model_capabilities": entry.get("capabilities", {}),
-        "speed_tier": entry.get("speedTier", ""),
-        "best_for": entry.get("bestFor", []),
         "pricing": entry.get("pricing", {}),
         "is_default": bool(entry.get("isDefault", False)),
         "tokenizer": entry.get("tokenizer", ""),
-        "prompt_tier": entry.get("promptTier", ""),
     }
     max_out = entry.get("maxOutputTokens") or entry.get("max_output_tokens")
     if max_out:
         shape["max_output_tokens"] = int(max_out)
-    for _k, _v in entry.items():
-        if _k not in shape and _k not in (
+    for k, v in entry.items():
+        if k not in shape and k not in (
             "key",
             "providerId",
             "source",
             "contextWindow",
             "isDefault",
             "maxOutputTokens",
+            "capabilities",
         ):
-            _norm = str(_k).lower().replace("-", "").replace("_", "")
-            if _norm in {
-                "apikey",
-                "apikeyvalue",
-                "secret",
-                "token",
-                "password",
-                "passwd",
-                "pwd",
-                "privatekey",
-                "clientsecret",
-                "auth",
-                "authorization",
-                "bearer",
-                "credentials",
-                "accesskey",
-                "secretkey",
-            }:
+            if str(k).lower().replace("-", "").replace("_", "") in _SECRET_NORMS:
                 continue
-            shape.setdefault("extra_" + str(_k), _v)
+            shape.setdefault(f"extra_{k}", v)
     return shape
 
 

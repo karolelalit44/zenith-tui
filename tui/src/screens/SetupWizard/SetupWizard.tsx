@@ -1,6 +1,6 @@
 import { Box, Text, useInput } from 'ink';
 import React, { useState } from 'react';
-import { RoundedBox } from '../../components/ui/RoundedBox';
+import { RoundedBox } from '../../components/ui/RoundedBox/RoundedBox';
 import { useTheme } from '../../theme/ThemeContext';
 import type { AppStartupState } from '../../types/startup';
 import { ProviderFlow } from '../Provider/ProviderFlow';

@@ -9,9 +9,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { componentRegistry } from '../src/components/Display/Scenario/componentRegistry';
-import type { EventKind, ScenarioEvent } from '../src/types/scenario';
+import type { ScenarioEvent } from '../src/types/scenario';
 
-const ALL_EVENT_KINDS: EventKind[] = [
+const ALL_EVENT_KINDS: ScenarioEvent['kind'][] = [
   'thinking',
   'message',
   'tool_step',
@@ -32,7 +32,7 @@ function makeEvent(kind: string, data: Record<string, unknown> = {}): ScenarioEv
 
 // ── Every kind produces a valid ScenarioEvent ────────────────────────────────
 describe('All EventKind types are valid ScenarioEvents', () => {
-  const testCases: Array<{ kind: EventKind; data: Record<string, unknown> }> = [
+  const testCases: Array<{ kind: ScenarioEvent['kind']; data: Record<string, unknown> }> = [
     { kind: 'thinking', data: { thoughts: ['Analyzing...'], duration: 500 } },
     { kind: 'message', data: { text: 'Hello world', partial: false } },
     { kind: 'message', data: { text: 'partial ', partial: true } },

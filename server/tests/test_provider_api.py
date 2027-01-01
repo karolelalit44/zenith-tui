@@ -186,6 +186,50 @@ def test_keyless_local_llm_with_model_counts_as_connected(tmp_path):
     assert local.validation_status == "configured"
 
 
+def test_llama_model_metadata_uses_meta_n_ctx():
+    from server.providers.validation import _map_models
+
+    models = _map_models(
+        {
+            "data": [
+                {
+                    "id": "oss-20b-Q8_0.gguf",
+                    "name": "oss-20b-Q8_0.gguf",
+                    "meta": {"n_ctx": 36864, "n_ctx_train": 131072},
+                }
+            ]
+        }
+    )
+    assert len(models) == 1
+    assert models[0].context_window == 36864
+
+
+def test_set_provider_model_uses_live_runtime_context(tmp_path, monkeypatch):
+    home = _home(tmp_path)
+    save_provider_config(
+        home,
+        provider="local_llm",
+        model="q6",
+        base_url="http://127.0.0.1:8080/v1",
+        set_active=True,
+    )
+
+    from server.providers import runtime_context
+
+    monkeypatch.setattr(
+        runtime_context,
+        "get_runtime_context_window",
+        lambda base_url, model: 36864,
+    )
+    info = set_provider_model(
+        "local_llm",
+        ProviderModelRequest(model="oss-20b-Q8_0.gguf"),
+        home=home,
+    )
+    selected = info.models["oss-20b-Q8_0.gguf"]
+    assert selected.context_window == 36864
+
+
 async def test_upsert_user_model_idempotent(tmp_path):
     from server.storage.provider_config import upsert_provider_models
 

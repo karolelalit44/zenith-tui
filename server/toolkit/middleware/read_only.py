@@ -13,15 +13,6 @@ from ..registry import ToolRegistry
 
 
 class ReadOnlyModeGuard(ToolMiddleware):
-    """Reject any mutating tool while in READ_ONLY_MODE.
-
-    Mirrors ``CrewmateReadOnlyGuard`` (which enforces ``CREWMATE_MODE``) but for
-    the primary read-only investigation mode. ``tool_choice="none"`` only
-    suppresses native tool calls; a text-fenced `````tool```` block or
-    ``<tool_call>`` XML bypasses it entirely, so the soft gate alone is
-    insufficient. Only tools that announce ``read_only=True`` are permitted at
-    execution time.
-    """
 
     def __init__(self, registry: ToolRegistry) -> None:
         self._registry = registry
@@ -30,13 +21,6 @@ class ReadOnlyModeGuard(ToolMiddleware):
 
     @property
     def allowed(self) -> frozenset[str]:
-        """Names permitted in READ_ONLY_MODE.
-
-        Cached because this is consulted on every tool call. The registry is
-        populated once during startup and does not change afterwards, so an
-        unconditional memo is correct; ``invalidate()`` exists for the case where
-        a tool is registered after the middleware is constructed.
-        """
         cached = self._allowed_cache
         if cached is None:
             cached = frozenset(
@@ -51,7 +35,6 @@ class ReadOnlyModeGuard(ToolMiddleware):
         return cached
 
     def invalidate(self) -> None:
-        """Drop the memoized set so the next access rebuilds it."""
         self._allowed_cache = None
 
     async def before_execute(

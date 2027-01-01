@@ -135,7 +135,7 @@ class TestRevert:
         entries = JOURNAL.entries(_SESSION)
         # `since` is exclusive, so passing the first entry's seq undoes everything
         # after it and leaves the first write in place.
-        restored, failed, _ = JOURNAL.revert(_SESSION, entries[0].seq)
+        _restored, failed, _ = JOURNAL.revert(_SESSION, entries[0].seq)
 
         assert failed == []
         assert (temp_dir / "edit.txt").read_text(encoding="utf-8") == "rewritten\n"
@@ -165,7 +165,7 @@ class TestRevert:
             return original(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "write_bytes", deny)
-        restored, failed, _ = JOURNAL.revert(_SESSION, 0)
+        _restored, failed, _ = JOURNAL.revert(_SESSION, 0)
 
         assert failed, "a failed restore must be named, not reported as clean"
         assert any("edit.txt" in p for p in failed)
@@ -202,7 +202,7 @@ class TestRevert:
             {"path": "big.txt", "content": "modified\n", "mode": "overwrite"}, str(temp_dir)
         )
         assert big.read_bytes() == b"modified\n"
-        restored, failed, _ = JOURNAL.revert(_SESSION, 0)
+        _restored, failed, _ = JOURNAL.revert(_SESSION, 0)
         assert failed == [str(big.resolve())]
         # The modified file must NOT be unlinked on revert when content was omitted!
         assert big.exists()

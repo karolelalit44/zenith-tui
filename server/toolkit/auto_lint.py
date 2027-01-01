@@ -26,7 +26,6 @@ _LINTER_MAP: dict[str, tuple[str, str]] = {
     ".tsx": ("eslint", "--no-error-on-unmatched-pattern"),
 }
 
-# Fix-capable flags per linter (``--fix`` applied before re-reporting).
 _LINTER_FIX_FLAGS: dict[str, str] = {
     "ruff": "check --fix --output-format=concise",
     "eslint": "--fix --no-error-on-unmatched-pattern",

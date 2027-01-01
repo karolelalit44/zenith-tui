@@ -80,17 +80,6 @@ class TokenCounter:
             return self._count_heuristic(text)
 
     def count_message(self, msg: Any, model: str = "cl100k_base") -> int:
-        """Tokens for one wire message: content, serialized tool calls, framing.
-
-        ``tool_calls`` carries JSON arguments the provider bills as input, and
-        for the mutating tools that is the entire payload (a whole file, a
-        multi-file patch). Counting only ``content`` therefore under-reports
-        occupancy by the size of every write the agent has made.
-
-        Private bookkeeping keys the loop attaches to message dicts (``digest``,
-        ``tool_name``, ``salvage_digest``, ``time``, ``is_digested``) are
-        harness metadata and never reach the provider, so they are not counted.
-        """
         if not isinstance(msg, dict):
             logger.warning("count_message skipping non-dict message: %s", type(msg).__name__)
             return 0
@@ -115,17 +104,6 @@ class TokenCounter:
 
 
 def _content_text(content: Any) -> str:
-    """Flatten wire ``content`` to the text the provider actually bills.
-
-    Providers accept content as either a plain string or a list of typed parts.
-    The list form must not be measured via ``str()``: its JSON scaffolding and
-    part-type keys are not billed as the corresponding prose tokens would be,
-    and it inflates the count on exactly the message shape that is already the
-    largest (a long tool result). Passing the list straight to the encoder is
-    worse still — it raises, and the heuristic fallback then divides the *part
-    count* by the chars-per-token ratio, reporting a 4 000-character result as
-    a handful of tokens.
-    """
     if content is None:
         return ""
     if isinstance(content, str):

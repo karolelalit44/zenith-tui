@@ -95,7 +95,6 @@ export class StartupService extends BaseApiService {
       return this._state;
     }
 
-    // Determine readiness: if any missing config items, force setup phase
     const phase = result.missing && result.missing.length > 0 ? 'setup' : result.status === 'ready' ? 'ready' : 'setup';
     this._state = { phase, result, error: null };
     this._notify();

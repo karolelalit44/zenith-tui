@@ -89,9 +89,8 @@ const MODELS = {
       name: 'Gemini 3.5 Flash-Lite',
       context_window: 1048576,
       description: '',
-      is_default: true,
     },
-    { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', context_window: 1048576, description: '', is_default: false },
+    { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', context_window: 1048576, description: '' },
   ],
   anthropic: [
     {
@@ -99,7 +98,6 @@ const MODELS = {
       name: 'Claude Sonnet 4',
       context_window: 200000,
       description: '',
-      is_default: true,
     },
   ],
 } as const;

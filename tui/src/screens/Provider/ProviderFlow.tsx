@@ -16,11 +16,6 @@ import { ModelPicker } from './ModelPicker';
 import { ProviderPicker, type ProviderPickerSelection } from './ProviderPicker';
 import { ValidationProgress } from './ValidationProgress';
 
-/**
- * Default-provider flow:
- *   Choose Provider → Choose Model → Enter API Key → Validate → Mark active.
- * Custom providers use their own dedicated form (see handleCustomSubmit).
- */
 type ProviderFlowPhase = 'pick' | 'models' | 'key' | 'custom' | 'validating';
 
 export interface ProviderFlowProps {

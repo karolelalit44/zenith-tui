@@ -1208,10 +1208,10 @@ class TestDefaultRegistry:
         # delegation surface and requires an injected config.
         assert "agent" not in tools
         assert "explore" not in tools
-        assert len(tools) == 19
+        assert "context_retrieve" in tools
+        assert len(tools) == 20
         assert "discover_capabilities" in tools
         assert "get_tool_definition" in tools
-        assert len(tools) == 19
 
 
 class TestTodoToolStatusNormalization:

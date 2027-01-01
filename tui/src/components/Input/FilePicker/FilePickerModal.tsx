@@ -8,9 +8,9 @@ import { FileList, getFileListLayout } from './FileList';
 interface FilePickerModalProps {
   onSelectFile: (relativePath: string, kind: 'file' | 'folder') => void;
   onClose: () => void;
-  /** Initial directory to browse ('' = workspace root). */
+
   initialPath?: string;
-  /** Initial filter seed (mid-text @ prefix). */
+
   initialQuery?: string;
 }
 
@@ -105,14 +105,12 @@ export const FilePickerModal: React.FC<FilePickerModalProps> = ({
       return;
     }
 
-    // Enter on a file selects and attaches the file directly
     if (key.return && selectedItem && !selectedItem.isDir) {
       onSelectFile(selectedItem.relativePath, 'file');
       onClose();
       return;
     }
 
-    // Select a folder without navigating into it
     if ((key.ctrl || key.meta) && (char === ' ' || char === 's' || char === 'S')) {
       if (selectedItem?.isDir && selectedItem.name !== '..') {
         onSelectFile(selectedItem.relativePath, 'folder');

@@ -1,11 +1,5 @@
-"""File-backed provider configuration — replaces provider_config_repo.
-
-State split:
-- ``zenith_catalog.json`` : catalog definitions (providers + nested models; no secrets)
-- ``user_profile.json``: apiKeys map + per-provider settings + active ids
-
-Function signatures mirror the legacy repo so call sites only swap the
-import and pass a :class:`StorageHome` instead of ``db_path``.
+"""File-backed provider configuration split across `zenith_catalog.json` (no secrets)
+and `user_profile.json` (API keys, per-provider settings, active provider).
 """
 
 from __future__ import annotations
@@ -16,7 +10,7 @@ from typing import Any
 
 from server.config.constants import DEFAULT_LLM_MAX_TOKENS, DEFAULT_LLM_TEMPERATURE
 
-from .catalog_store import load_catalog, upsert_model
+from .catalog_store import load_catalog, read_model_entries, upsert_model
 from .paths import StorageHome
 from .profile_store import (
     PROFILE_LOCK,
@@ -30,36 +24,33 @@ logger = logging.getLogger(__name__)
 
 
 def read_active_provider(home: StorageHome) -> str | None:
-    profile = load_profile(home)
-    value = profile.get("activeProviderId", "")
-    return value if value else None
+    value = load_profile(home).get("activeProviderId", "")
+    return value or None
 
 
 def _settings_for(profile: dict, pid: str) -> dict:
-    settings = profile.get("providerSettings") or {}
-    raw = settings.get(pid)
+    raw = (profile.get("providerSettings") or {}).get(pid)
     return raw if isinstance(raw, dict) else {}
 
 
 def read_providers(home: StorageHome) -> dict[str, dict[str, Any]]:
-    """Internal shape with the RAW api key (never exposed over HTTP)."""
+    """Internal shape including raw API keys (never exposed over HTTP)."""
     profile = load_profile(home)
     active = profile.get("activeProviderId", "")
-    result: dict[str, dict[str, Any]] = {}
     pids = set((profile.get("apiKeys") or {}).keys()) | set(
         (profile.get("providerSettings") or {}).keys()
     )
-    for pid in sorted(pids):
-        cfg = _settings_for(profile, pid)
-        result[pid] = {
+    return {
+        pid: {
             "api_key": get_api_key(profile, pid),
-            "model": str(cfg.get("model") or ""),
+            "model": str((cfg := _settings_for(profile, pid)).get("model") or ""),
             "base_url": str(cfg.get("baseUrl") or ""),
             "max_tokens": int(cfg.get("maxTokens", DEFAULT_LLM_MAX_TOKENS)),
             "temperature": float(cfg.get("temperature", DEFAULT_LLM_TEMPERATURE)),
             "is_active": pid == active,
         }
-    return result
+        for pid in sorted(pids)
+    }
 
 
 def read_provider_config_full(
@@ -69,10 +60,21 @@ def read_provider_config_full(
     profile = load_profile(home)
     active = profile.get("activeProviderId", "")
     catalog = load_catalog(home)
-    models_by_provider: dict[str, dict[str, dict]] = {}
-    for pid, pdata in catalog.get("providers", {}).items():
-        models_by_provider[pid] = {m["id"]: m for m in pdata.get("models", [])}
-    stored_models = _stored_models_for(home)
+    models_by_provider = {
+        pid: {m["id"]: m for m in pdata.get("models", [])}
+        for pid, pdata in catalog.get("providers", {}).items()
+    }
+    stored_models: dict[str, list[dict]] = {}
+    for entry in read_model_entries(home).values():
+        stored_models.setdefault(str(entry.get("providerId")), []).append(
+            {
+                "id": str(entry.get("id", "")),
+                "name": str(entry.get("name", "")),
+                "context_window": int(entry.get("contextWindow", 128000)),
+                "description": str(entry.get("description", "")),
+                "is_default": bool(entry.get("isDefault", False)),
+            }
+        )
 
     result: dict[str, dict[str, Any]] = {}
     pids = (
@@ -84,33 +86,23 @@ def read_provider_config_full(
         cat_entry = catalog.get("providers", {}).get(pid, {})
         cfg = _settings_for(profile, pid)
         key = get_api_key(profile, pid)
-        enriched = []
-        for m in stored_models.get(pid, []):
-            c = models_by_provider.get(pid, {}).get(m["id"], {})
-            enriched.append(
-                {
-                    "id": m["id"],
-                    "name": m["name"],
-                    "context_window": m["context_window"],
-                    "description": m["description"],
-                    "is_default": m["is_default"],
-                    "parameters": c.get("parameters"),
-                    "architecture": c.get("architecture"),
-                    "input_modalities": c.get("input_modalities"),
-                    "output_modalities": c.get("output_modalities"),
-                    "tags": c.get("tags"),
-                    "model_capabilities": c.get("model_capabilities"),
-                    "speed_tier": c.get("speed_tier"),
-                    "best_for": c.get("best_for"),
-                }
-            )
+        masked = mask_api_key(key)
+        enriched = [
+            {
+                **m,
+                "model_capabilities": models_by_provider.get(pid, {})
+                .get(m["id"], {})
+                .get("model_capabilities"),
+            }
+            for m in stored_models.get(pid, [])
+        ]
         result[pid] = {
             "id": pid,
             "name": cat_entry.get("name") or pid.title(),
             "description": cat_entry.get("description", ""),
-            "api_key": mask_api_key(key),
+            "api_key": masked,
             "has_api_key": bool(key.strip()),
-            "api_key_masked": mask_api_key(key),
+            "api_key_masked": masked,
             "model": str(cfg.get("model") or ""),
             "base_url": str(cfg.get("baseUrl") or cat_entry.get("base_url") or ""),
             "max_tokens": int(cfg.get("maxTokens", DEFAULT_LLM_MAX_TOKENS)),
@@ -135,16 +127,11 @@ def save_provider_config(
     temperature: float = DEFAULT_LLM_TEMPERATURE,
     set_active: bool = True,
 ) -> None:
-    # Full read-modify-write under the process-wide profile lock: this runs
-    # on the event loop while preference writes may run in threadpool
-    # threads; without the lock, concurrent whole-document saves could
-    # drop each other's keys/settings.
+    # Serialize whole-document profile writes across event-loop and threadpool callers.
     with PROFILE_LOCK:
         profile = load_profile(home)
         existing_cfg = _settings_for(profile, provider)
-        new_key = get_api_key(profile, provider)
-        if api_key.strip():
-            new_key = api_key.strip()
+        new_key = api_key.strip() or get_api_key(profile, provider)
         keys = profile.setdefault("apiKeys", {})
         if new_key:
             keys[provider] = new_key
@@ -152,17 +139,14 @@ def save_provider_config(
             keys.pop(provider, None)
 
         settings = profile.setdefault("providerSettings", {})
-        merged = dict(existing_cfg)
-        merged.update(
-            {
-                "model": model.strip() or str(existing_cfg.get("model") or ""),
-                "baseUrl": (base_url or "").strip() or str(existing_cfg.get("baseUrl") or ""),
-                "maxTokens": int(max_tokens),
-                "temperature": float(temperature),
-                "updatedAt": datetime.now().isoformat(),
-            }
-        )
-        settings[provider] = merged
+        settings[provider] = {
+            **existing_cfg,
+            "model": model.strip() or str(existing_cfg.get("model") or ""),
+            "baseUrl": (base_url or "").strip() or str(existing_cfg.get("baseUrl") or ""),
+            "maxTokens": int(max_tokens),
+            "temperature": float(temperature),
+            "updatedAt": datetime.now().isoformat(),
+        }
         if set_active:
             profile["activeProviderId"] = provider
         save_profile(home, profile)
@@ -170,7 +154,6 @@ def save_provider_config(
 
 
 def upsert_provider_models(home: StorageHome, provider: str, models: list[dict]) -> None:
-    """Persist user-added/curated models for a provider into the catalog."""
     for m in models or []:
         mid = str(m.get("id") or "").strip()
         if not mid:
@@ -188,30 +171,3 @@ def upsert_provider_models(home: StorageHome, provider: str, models: list[dict])
             upsert_model(home, entry)
         except Exception as e:
             logger.warning("upsert_provider_models: failed for %s/%s: %s", provider, mid, e)
-
-
-def _stored_models_for(home: StorageHome) -> dict[str, list[dict]]:
-    from .catalog_store import read_model_entries
-
-    out: dict[str, list[dict]] = {}
-    for entry in read_model_entries(home).values():
-        pid = str(entry.get("providerId"))
-        out.setdefault(pid, []).append(
-            {
-                "id": str(entry.get("id", "")),
-                "name": str(entry.get("name", "")),
-                "context_window": int(entry.get("contextWindow", 128000)),
-                "description": str(entry.get("description", "")),
-                "is_default": bool(entry.get("isDefault", False)),
-            }
-        )
-    return out
-
-
-# ── model-store (current/recent/favorite) lives in profile.preferences ──
-
-
-def _json_dump(value: Any) -> str:
-    import json
-
-    return json.dumps(value if value is not None else [])

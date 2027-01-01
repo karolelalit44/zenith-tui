@@ -22,7 +22,6 @@ from server.agents.run_state import (
 )
 from server.agents.running_summary import RunningSummaryScheduler
 from server.agents.simple_loop import SimpleLoop
-from server.api.event_adapter import iter_client_events
 from server.config.constants import (
     ATTACHMENT_MAX_FILE,
     ATTACHMENT_MAX_TOTAL,
@@ -51,20 +50,11 @@ if TYPE_CHECKING:
     from server.toolkit.registry import ToolRegistry
 logger = logging.getLogger(__name__)
 
-# When a worker turn produced files and its raw last-emitted text is this long, fold it into
-# a weak-model summary so the persisted assistant hand-off stays compact.
 _HANDOFF_SUMMARY_CHARS = 2500
-# Hard ceiling on the persisted assistant message. Guards against repeated
-# tool/reasoning noise ever becoming the canonical message (evidence-aware
-# finalization, QA-3).
 _HANDOFF_MAX_CHARS = 4000
 
-# Folder attachments are treated as scope/reference, not raw content dumps.
-# These caps keep the injected tree small even for huge directories.
 FOLDER_TREE_MAX_ENTRIES = 200
 FOLDER_TREE_MAX_DEPTH = 6
-# A folder is inlined as content only when it is tiny; otherwise it becomes a
-# scope/tree reference the agent resolves with its file tools.
 FOLDER_INLINE_MAX_ENTRIES = 10
 FOLDER_INLINE_MAX_TOTAL = 100 * 1024
 
@@ -224,8 +214,6 @@ def _build_crafted_handoff(manifest: dict | None, response_text: str) -> str | N
     """
     parts: list[str] = []
     if manifest:
-        # Plan-mode artifact contract: a plan turn that did not write plan.md has
-        # remaining work, surfaced in the hand-off regardless of prose.
         missing_plan = (manifest.get("plan_artifacts") or {}).get("missing") or []
         if missing_plan:
             parts.append("Plan artifacts not written: " + ", ".join(missing_plan))
@@ -421,7 +409,7 @@ class PromptExecutor:
         task.cancel()
         try:
             await asyncio.wait_for(task, timeout=timeout)
-        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+        except (TimeoutError, asyncio.CancelledError, Exception):
             pass
         if task.done():
             return True
@@ -535,7 +523,6 @@ class PromptExecutor:
             return (None, error or "Could not list attachment")
         entries = data.get("entries") or []
         total = data.get("total", 0)
-        # Inline tiny folders; reference everything else.
         if len(entries) <= FOLDER_INLINE_MAX_ENTRIES and total <= FOLDER_INLINE_MAX_TOTAL:
             root = Path(self._config.workspace_root).resolve()
             candidate = Path(path)
@@ -572,8 +559,6 @@ class PromptExecutor:
                 session = await self._session_repo.get(session_id)
                 if session and session.plan_output:
                     plan_context = session.plan_output
-                    # Historical column name; see Session.plan_approved_at. This
-                    # means "adopted", never "a user approved it".
                     plan_adopted = session.plan_approved_at is not None
                     logger.info(
                         "Plan context loaded: %d chars for build session %s (adopted=%s)",
@@ -738,11 +723,6 @@ class PromptExecutor:
             if not (events or response_text.strip()):
                 logger.info("Skipping empty assistant message (no events or text)")
                 return
-            # Thinking is never persisted on the assistant message: it
-            # is surface-only in the live timeline. Persisting it would
-            # cause a duplicate "Thought" block when the session is
-            # later replayed from history (historyToTurns keeps
-            # non-partial thinking events).
             events = [ev for ev in events if ev.kind != EventKind.THINKING]
             manifest = _turn_manifest_from_events(events)
             worked = _did_work(manifest)
@@ -795,10 +775,6 @@ class PromptExecutor:
 
             summarizer = ConversationSummarizer(self._config, self._provider)
             model = str(getattr(self._provider, "model", "") or "")
-            # The timeout is bounded by a full provider completion (12s was far
-            # below p95 latency, so the hand-off ALWAYS failed and silently
-            # burned a paid request). ZENITH_SALVAGE_TIMEOUT is the "one
-            # provider call for evidence -> summary" budget used elsewhere.
             return await asyncio.wait_for(
                 summarizer.summarize(
                     _handoff_messages(collected_events, response_text), model, session_id
@@ -808,6 +784,78 @@ class PromptExecutor:
         except Exception as e:
             logger.warning("Hand-off summarization skipped or timed out: %s", e)
             return None
+
+    async def _record_usage(
+        self,
+        session_id: str,
+        token_info: dict,
+        step_count: int,
+        already_recorded: bool,
+    ) -> bool:
+        if not token_info or (already_recorded and step_count == 0):
+            return already_recorded
+        try:
+            token_repo = FileTokenUsageRepository(self._session_repo.home)
+            provider_name = getattr(self._provider, "name", "unknown")
+            model_name = getattr(self._provider, "model", "unknown")
+            used = token_info.get("used", 0)
+            run_total = token_info.get("runTotal", 0) or used
+            prompt_tokens = token_info.get("prompt_tokens", token_info.get("runPrompt", run_total))
+            completion_tokens = token_info.get(
+                "completion_tokens", token_info.get("runCompletion", 0)
+            )
+            cache_read = token_info.get("cached_tokens", 0)
+            cache_creation = token_info.get("cache_creation_tokens", 0)
+            context_window = token_info.get("total", DEFAULT_CONTEXT_WINDOW)
+            estimated = bool(token_info.get("estimated", False))
+
+            if step_count > 0:
+                for step in range(1, step_count + 1):
+                    await token_repo.record(
+                        session_id=session_id,
+                        provider=provider_name,
+                        model=model_name,
+                        total_tokens=run_total // step_count,
+                        context_window=context_window,
+                        prompt_tokens=prompt_tokens // step_count,
+                        completion_tokens=completion_tokens // step_count,
+                        input_tokens=prompt_tokens // step_count,
+                        output_tokens=completion_tokens // step_count,
+                        cache_read_tokens=cache_read // step_count,
+                        cache_creation_tokens=cache_creation // step_count,
+                        step_index=step,
+                        estimated=estimated,
+                        context_occupancy=used if step == step_count else 0,
+                    )
+            else:
+                await token_repo.record(
+                    session_id=session_id,
+                    provider=provider_name,
+                    model=model_name,
+                    total_tokens=run_total,
+                    context_window=context_window,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    input_tokens=prompt_tokens,
+                    output_tokens=completion_tokens,
+                    cache_read_tokens=cache_read,
+                    cache_creation_tokens=cache_creation,
+                    estimated=estimated,
+                    context_occupancy=used,
+                )
+
+            session = await self._session_repo.get(session_id)
+            if session is not None:
+                session.update_context(used=int(used), window=int(context_window))
+                await self._session_repo.update(session)
+            try:
+                await self._session_repo.add_tokens(session_id, used)
+            except Exception as exc:
+                logger.warning("Failed to update session token count: %s", exc)
+            return True
+        except Exception as exc:
+            logger.warning("Failed to record token usage: %s", exc)
+            return already_recorded
 
     async def _execute(
         self,
@@ -926,16 +974,14 @@ class PromptExecutor:
                     await self._session_repo.update(db_session)
                 except Exception as exc:  
                     logger.warning("Failed to persist busy status for %s: %s", session_id, exc)
-            async for event in iter_client_events(
-                agent.process_prompt(
-                    content,
-                    session_id,
-                    prior_history,
-                    mode,
-                    plan_context=plan_context,
-                    model_override=None,
-                    repo_map="" if mode == PLAN_MODE else None,
-                )
+            async for event in agent.process_prompt(
+                content,
+                session_id,
+                prior_history,
+                mode,
+                plan_context=plan_context,
+                model_override=None,
+                repo_map="" if mode == PLAN_MODE else None,
             ):
                 event_count += 1
                 collected_events.append(event)
@@ -978,69 +1024,12 @@ class PromptExecutor:
                         event.data.get("tokenInfo"),
                     )
                     if event.data.get("tokenInfo"):
-                        try:
-                            ti = event.data["tokenInfo"]
-                            token_repo = FileTokenUsageRepository(self._session_repo.home)
-                            provider_name = getattr(self._provider, "name", "unknown")
-                            model_name = getattr(self._provider, "model", "unknown")
-                            used = ti.get("used", 0)
-                            run_total = ti.get("runTotal", 0) or used
-                            prompt_t = ti.get("prompt_tokens", ti.get("runPrompt", run_total))
-                            completion_t = ti.get("completion_tokens", ti.get("runCompletion", 0))
-                            cache_read_t = ti.get("cached_tokens", 0)
-                            cache_creation_t = ti.get("cache_creation_tokens", 0)
-                            ctx_window = ti.get("total", DEFAULT_CONTEXT_WINDOW)
-                            estimated = bool(ti.get("estimated", False))
-                            if _step_count > 0:
-                                for s in range(1, _step_count + 1):
-                                    await token_repo.record(
-                                        session_id=session_id,
-                                        provider=provider_name,
-                                        model=model_name,
-                                        total_tokens=run_total // _step_count,
-                                        context_window=ctx_window,
-                                        prompt_tokens=prompt_t // _step_count,
-                                        completion_tokens=completion_t // _step_count,
-                                        input_tokens=prompt_t // _step_count,
-                                        output_tokens=completion_t // _step_count,
-                                        cache_read_tokens=cache_read_t // _step_count,
-                                        cache_creation_tokens=cache_creation_t // _step_count,
-                                        step_index=s,
-                                        estimated=estimated,
-                                        context_occupancy=used if s == _step_count else 0,
-                                    )
-                            elif not token_usage_recorded:
-                                await token_repo.record(
-                                    session_id=session_id,
-                                    provider=provider_name,
-                                    model=model_name,
-                                    total_tokens=run_total,
-                                    context_window=ctx_window,
-                                    prompt_tokens=prompt_t,
-                                    completion_tokens=completion_t,
-                                    input_tokens=prompt_t,
-                                    output_tokens=completion_t,
-                                    cache_read_tokens=cache_read_t,
-                                    cache_creation_tokens=cache_creation_t,
-                                    estimated=estimated,
-                                    context_occupancy=used,
-                                )
-                            token_usage_recorded = True
-                            logger.info(
-                                "Token usage recorded: provider=%s model=%s tokens=%d/%d cache_read=%d cache_creation=%d",
-                                provider_name,
-                                model_name,
-                                used,
-                                ctx_window,
-                                cache_read_t,
-                                cache_creation_t,
-                            )
-                            try:
-                                await self._session_repo.add_tokens(session_id, used)
-                            except Exception as e:
-                                logger.warning("Failed to update session token count: %s", e)
-                        except Exception as e:
-                            logger.warning("Failed to record token usage: %s", e)
+                        token_usage_recorded = await self._record_usage(
+                            session_id,
+                            event.data["tokenInfo"],
+                            _step_count,
+                            token_usage_recorded,
+                        )
                 elif event.kind == EventKind.WARNING:
                     msg = event.data.get("message", "")
                     logger.info("  WARNING: %s", msg)
@@ -1053,11 +1042,8 @@ class PromptExecutor:
                     tasks = event.data.get("board") or []
                     logger.info("  [TODO BOARD]: action=%s tasks=%d", action, len(tasks) if isinstance(tasks, list) else 0)
                 elif event.kind == EventKind.TURN_MANIFEST:
-                    m_data = (
-                        event.data.get("manifest")
-                        if isinstance(event.data.get("manifest"), dict)
-                        else event.data
-                    )
+                    manifest = event.data.get("manifest")
+                    m_data = manifest if isinstance(manifest, dict) else event.data
                     completed = m_data.get("completed", False)
                     answered = m_data.get("answered", False)
                     created = m_data.get("created", [])
@@ -1237,8 +1223,11 @@ class PromptExecutor:
                 session_id, response_text, collected_events, terminal_status=_terminal_status
             )
             if db_session is not None:
-                db_session.mark_idle()
                 try:
-                    await self._session_repo.update(db_session)
+                    latest = await self._session_repo.get(session_id)
+                    if latest is not None:
+                        latest.mark_idle()
+                        await self._session_repo.update(latest)
                 except Exception as exc:  
                     logger.warning("Failed to persist idle status for %s: %s", session_id, exc)
+            self._context_manager.clear_context_slots(session_id)

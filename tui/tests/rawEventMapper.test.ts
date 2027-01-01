@@ -1,6 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import { mapRawEvent } from '../src/services/transport/rawEventMapper';
 
+describe('rawEventMapper permission requests', () => {
+  it('maps permission_request fields for the TUI approval banner', () => {
+    const evt = mapRawEvent(
+      'permission_request',
+      {
+        request_id: 'perm-1',
+        session_id: 'session-1',
+        tool_name: 'file_edit',
+        params: { path: 'main.py' },
+      },
+      'evt_perm',
+    );
+    expect(evt.kind).toBe('permission_request');
+    if (evt.kind !== 'permission_request') return;
+    expect(evt.requestId).toBe('perm-1');
+    expect(evt.sessionId).toBe('session-1');
+    expect(evt.tool).toBe('file_edit');
+    expect(evt.params).toEqual({ path: 'main.py' });
+  });
+});
+
 describe('rawEventMapper success tokenInfo', () => {
   it('passes through composed occupancy plus run/API telemetry fields', () => {
     const evt = mapRawEvent(
@@ -129,7 +150,6 @@ describe('rawEventMapper success tokenInfo', () => {
     expect(evt.manifest?.files).toEqual([{ path: 'foo.txt', exists: true, size: 42 }]);
   });
 });
-
 
 describe('rawEventMapper progress (QA-7)', () => {
   it('maps progress events derived from executed tool activity', () => {

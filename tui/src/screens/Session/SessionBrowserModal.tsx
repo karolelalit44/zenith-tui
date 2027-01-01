@@ -54,14 +54,12 @@ export const SessionBrowserModal: React.FC<SessionBrowserModalProps> = ({ onClos
     };
   }, []);
 
-  // Fetch sessions on mount
   useEffect(() => {
     setLoading(true);
     wsClient
       .listAllSessions({ limit: 25, include_archived: false })
       .then((list) => {
         if (!mounted.current) return;
-        // Sort by updated_at descending (most recent first)
         const sorted = [...list].sort((a, b) => {
           const ta = new Date(a.updated_at || a.created_at || '').getTime();
           const tb = new Date(b.updated_at || b.created_at || '').getTime();
@@ -147,7 +145,6 @@ export const SessionBrowserModal: React.FC<SessionBrowserModalProps> = ({ onClos
       if (s) handleResume(s);
       return;
     }
-    // Text input for search
     if (key.leftArrow || key.rightArrow || key.delete || key.backspace || char) {
       filter.handleKey(char, key);
       setSelected(0);

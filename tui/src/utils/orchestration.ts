@@ -17,14 +17,6 @@ export interface ConsolidatedOrchestration extends CaptainOrchestrationEvent {
   activeCrewmateCount: number;
 }
 
-/**
- * The status buckets the server actually emits.
- *
- * `CREWMATE_STATUS_BY_RESULT` (server/agents/delegation/orchestrator.py) plus the
- * "assigned"/"working" literals are the whole vocabulary: completed, failed,
- * retired, assigned, working. Narrowing the type here means a status the server
- * cannot send becomes a compile error instead of a permanently false branch.
- */
 export type EmittableCrewmateStatus = Extract<
   CrewmateStatus,
   'completed' | 'failed' | 'retired' | 'assigned' | 'working'
@@ -43,7 +35,6 @@ export interface OrchestrationFlags {
   activeCrewmateCount: number;
 }
 
-/** The one place mission tallies are derived, so cards cannot disagree about them. */
 export function deriveOrchestrationFlags(crewmates: Crewmate[]): OrchestrationFlags {
   const statusOf = (cm: Crewmate): EmittableCrewmateStatus | null => {
     const s = cm.status;
@@ -57,14 +48,6 @@ export function deriveOrchestrationFlags(crewmates: Crewmate[]): OrchestrationFl
   };
 }
 
-/**
- * Consolidate all captain orchestration and crewmate lifecycle events
- * into a single unified orchestration state.
- *
- * Prevents UI jitter by folding raw `crewmate_spawned`, `crewmate_status`,
- * `crewmate_complete`, and `crewmate_failed` events into their respective
- * crewmate agent records and communication timeline.
- */
 export function consolidateOrchestrationEvents(events: ScenarioEvent[]): ConsolidatedOrchestration | null {
   if (!events || events.length === 0) return null;
 
@@ -78,11 +61,6 @@ export function consolidateOrchestrationEvents(events: ScenarioEvent[]): Consoli
       e.kind === 'crewmate_failed',
   );
 
-  // Check if explore tool is in flight. The TUI folds tool_call events into
-  // pending tool_step entries (useScenario.handleEvent), so a resolved explore
-  // appears as a non-pending tool_step. Only the LAST explore step decides: a
-  // finished mission with no orchestration snapshot (e.g. hard timeout) must
-  // NOT keep a fabricated "working" card alive forever.
   let lastExploreStep: { kind: string; params?: Record<string, unknown>; pending?: boolean } | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
@@ -107,7 +85,6 @@ export function consolidateOrchestrationEvents(events: ScenarioEvent[]): Consoli
   const timelineEntries: TimelineEntry[] = [];
   const planMap = new Map<string, PlanItem>();
 
-  // 1. Ingest explicit captain_orchestration events first
   for (const oe of orchEvents) {
     if (oe.plan) {
       for (const item of oe.plan) {
@@ -128,15 +105,6 @@ export function consolidateOrchestrationEvents(events: ScenarioEvent[]): Consoli
     }
   }
 
-  // 2. Fold raw crewmate events into crewmate states and timeline
-  //
-  // Every lifecycle branch below goes through upsertCrewmate so a status,
-  // complete or failed event always lands on a row. The id format has changed
-  // once already (bare definition id -> "<definition>:<task8>"), and a persisted
-  // session can straddle that change; if only some branches adopted an unknown
-  // id, the straddling session produced exactly the phantom rows the composite
-  // id was introduced to remove — a timeline entry for a mission with no card,
-  // or a card frozen at "working" because its completion went nowhere.
   const upsertCrewmate = (id: string | undefined, seed: Partial<Crewmate> & { status: CrewmateStatus }) => {
     if (!id) return undefined;
     const existing = crewmatesMap.get(id);
@@ -225,10 +193,6 @@ export function consolidateOrchestrationEvents(events: ScenarioEvent[]): Consoli
     }
   }
 
-  // 3. Fallback for in-flight explore tool without explicit orchestration events.
-  //    Truthfully derived from the real tool params (crewmate is a nested
-  //    object in the explore schema), never fabricated. No fake progress or
-  //    made-up activity; the card stays generic until the server snapshot lands.
   if (crewmatesMap.size === 0 && exploreInFlight && lastExploreStep) {
     const rawParams = lastExploreStep.params || {};
     const crewParam = (rawParams.crewmate as Record<string, unknown> | undefined) || {};
@@ -263,7 +227,6 @@ export function consolidateOrchestrationEvents(events: ScenarioEvent[]): Consoli
     derivedStage = allComplete ? 'complete' : 'working';
   }
 
-  // Bounded timeline
   const dedupedTimeline: TimelineEntry[] = [];
   for (const tl of timelineEntries) {
     const prev = dedupedTimeline[dedupedTimeline.length - 1];

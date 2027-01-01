@@ -1,14 +1,3 @@
-"""user_profile.json — identity, API keys, and preferences.
-
-The single secret-bearing file in the storage layout (decision D5/D6).
-The server owns it; the TUI reads masked data over HTTP only.
-
-All read-modify-write cycles on the profile document run under
-:data:`PROFILE_LOCK` (a process-wide ``threading.RLock``) because profile
-writes originate both from the asyncio event loop and from FastAPI's
-threadpool (sync ``def`` endpoints); an ``asyncio.Lock`` cannot serialize
-across those boundaries.
-"""
 
 from __future__ import annotations
 
@@ -46,7 +35,6 @@ _ALLOWED_PREFERENCE_TYPES: dict[str, type] = {
 
 
 def validate_preferences(updates: dict) -> dict:
-    """Reject unknown or wrongly-typed preference keys with ``ValueError``."""
     unknown = sorted(set(updates) - set(_ALLOWED_PREFERENCE_TYPES))
     if unknown:
         raise ValueError(f"unsupported preference key(s): {unknown}")
@@ -99,7 +87,6 @@ def save_profile(home: StorageHome, profile: dict) -> None:
 
 
 def mask_api_key(key: str | None) -> str:
-    """Minimal exposure: never show leading characters of a secret."""
     if not key:
         return ""
     stripped = key.strip()
@@ -124,12 +111,7 @@ def set_api_key(profile: dict, provider_id: str, api_key: str) -> None:
         keys.pop(provider_id, None)
 
 
-def has_any_key(profile: dict) -> bool:
-    return any(bool(v) for v in (profile.get("apiKeys") or {}).values())
-
-
 def public_profile(profile: dict) -> dict:
-    """Masked view safe to send over HTTP."""
     keys = profile.get("apiKeys") or {}
     settings = profile.get("providerSettings") or {}
     return {
@@ -149,13 +131,11 @@ def public_profile(profile: dict) -> dict:
 
 
 def update_preferences(home: StorageHome, updates: dict) -> dict:
-    """Atomically merge validated preference updates; returns new prefs."""
     validate_preferences(updates)
     with PROFILE_LOCK:
         profile = load_profile(home)
         prefs = profile.setdefault("preferences", {})
         for key, value in updates.items():
-            # Defense in depth: secrets are never writable via this path.
             if key.lower() in {"apikey", "apikeys", "apikey_masked"}:
                 continue
             prefs[key] = value

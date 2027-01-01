@@ -212,21 +212,21 @@ def parse_tool_calls(text: str) -> list[dict]:
         if not tool or tool in PLACEHOLDER_TOOL_NAMES:
             continue
 
-        params: dict = {}
+        bracket_params: dict = {}
         json_match = re.search(r"\{[\s\S]*\}", body)
         if json_match:
             parsed_json = _repair_and_parse_json(json_match.group(0))
             if parsed_json and isinstance(parsed_json, dict):
-                params = parsed_json.get("params", parsed_json)
+                bracket_params = parsed_json.get("params", parsed_json)
 
-        if not params:
+        if not bracket_params:
             for kv in _BRACKET_KEY_VAL_PATTERN.finditer(body):
                 key = kv.group(1).strip()
                 val = kv.group(2) if kv.group(2) is not None else (kv.group(3) if kv.group(3) is not None else kv.group(4))
                 if key.lower() not in ("status", "tool"):
-                    params[key] = val.strip()
+                    bracket_params[key] = val.strip()
 
-        if _add_call({"tool": tool, "params": params}):
+        if _add_call({"tool": tool, "params": bracket_params}):
             matched_spans.append((start, end))
     return calls
 

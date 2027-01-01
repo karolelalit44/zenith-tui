@@ -14,7 +14,7 @@ Contract under test:
 
 import pytest
 
-from server.agents.loop import AgentLoop
+from server.agents.simple_loop import SimpleLoop as AgentLoop
 from server.config.providers import ProviderConfig
 from server.config.settings import AppSettings
 from server.domain.events import EventKind

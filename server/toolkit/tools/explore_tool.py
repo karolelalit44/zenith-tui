@@ -1,20 +1,3 @@
-"""WP5 Phase 1 — model-invocable explore delegation.
-
-``ExploreTool ("explore")`` lets the main agent dispatch a focused, read-only
-investigation to a crewmate (the defined **Pathfinder** explorer, or a custom
-crewmate built from runtime parameters) without pulling the child's
-intermediate tool output into the parent context.
-
-Contract highlights:
-- Governance: ``config.explore_delegation`` gates availability (D3).
-- Budgets: per-mission timeout/context tokens by thoroughness (Phase 2) plus
-  a rolling-window aggregate token ledger across children (D6).
-- Isolation: only the rendered structured report crosses the boundary (S2);
-  child transcript events are consumed, never forwarded. The captain-level
-  delegation lifecycle (captain_orchestration stages + crewmate_spawned /
-  status / complete / failed) IS forwarded in order — it is the operationally
-  meaningful story of the mission and feeds the TUI's orchestration card.
-"""
 
 from __future__ import annotations
 
@@ -52,36 +35,18 @@ from server.config.constants import (
 from server.config.environment import ZENITH_ENRICH_TIMEOUT, ZENITH_SALVAGE_TIMEOUT
 from server.config.settings import AppSettings
 from server.domain.events import EventKind
-from server.toolkit.registry import current_tool_session_id
+from server.toolkit.registry import ToolRegistry, current_tool_session_id
 
 from ..base import BaseTool, ToolResult
 
 logger = logging.getLogger(__name__)
 
-# Outer hard-cap sits at mission timeout + a salvage allowance. Once the
-# crewmate's inner mission budget fires (orchestrator.investigate), a final
-# provider completion (_salvage_child_summary, capped by ZENITH_SALVAGE_TIMEOUT)
-# turns the gathered evidence into a report. The grace MUST cover that call —
-# at 15s it always lost and the parent got a content-free "no result" instead of
-# a timed-out report.
 _EXPLORE_SALVAGE_GRACE_SECONDS = int(ZENITH_SALVAGE_TIMEOUT) + 30
-# Additional slack folded into the TTFT-derived budget floor: two LLM legs
-# (enrichment + crewmate turns) on the provider's measured latency, plus
-# tool-execution time, must fit inside the mission wall clock.
 _EXPLORE_TTFT_SLACK_S = 30
-# Hard ceiling on the TTFT-derived floor so an anomalous measurement cannot
-# stretch missions without bound.  Must exceed the highest static budget
-# (deep=360s) so the floor is meaningful on slow providers.
 _EXPLORE_TTFT_FLOOR_MAX_S = 420
 
 
 class ExploreSpendLedger:
-    """Rolling-window aggregate token guard across explore children (D6).
-
-    Missions record their spend on completion; before spawning, callers ask
-    :meth:`would_exceed` so an over-budget fan-out is refused up front and
-    already-running missions finish naturally.
-    """
 
     def __init__(self) -> None:
         self._spend: deque[tuple[float, int]] = deque()
@@ -103,15 +68,9 @@ class ExploreSpendLedger:
             self._spend.append((time.monotonic(), int(tokens)))
 
 
-# One ledger per process: spend is global regardless of which registry
-# instance dispatched the mission.
 _ledger = ExploreSpendLedger()
-# Width guard for environments that execute tools outside the parent loop.
 _spawn_semaphore = asyncio.Semaphore(EXPLORE_PARALLEL_DEFAULT)
 
-# Captain-level lifecycle kinds forwarded to the parent wire stream in order.
-# Deliberately excludes the child transcript (thinking/message/tool_*/progress
-# from the crewmate) — S2 isolation keeps the parent context clean.
 _LIFECYCLE_KINDS = frozenset(
     {
         EventKind.CAPTAIN_ORCHESTRATION,
@@ -122,21 +81,14 @@ _LIFECYCLE_KINDS = frozenset(
     }
 )
 
-# Bound on forwarded lifecycle entries: CREWMATE_STATUS can tick at high
-# frequency; cap the list so ToolResult metadata / WS replay stays bounded.
-# Terminal kinds (spawn/complete/failed + orchestration stages) are always
-# kept — only the oldest STATUS entries are evicted when full.
 _LIFECYCLE_MAX_EVENTS = 200
 
 
 class ExploreTool(BaseTool):
     name = "explore"
     description = (
-        "Delegate a focused read-only codebase investigation to an isolated "
-        "crewmate (default: Apogee) that returns evidence-backed findings with "
-        "confidence levels. Use for broad multi-file event/UI/orchestration flows. "
-        "Do NOT use when the target file is known, one grep suffices, or the repo is tiny. "
-        "Issue independent objectives as separate calls together; synthesize by theme."
+        "Delegate a read-only, multi-file codebase investigation to an isolated crewmate "
+        "and return evidence-backed findings. Use grep or file_read for known, narrow targets."
     )
     capability_id = "crewmate"
     requires_mode = None
@@ -161,14 +113,12 @@ class ExploreTool(BaseTool):
         *,
         config: AppSettings | None = None,
         provider: Any | None = None,
-        tool_registry: Any | None = None,
+        tool_registry: ToolRegistry | None = None,
         weak_model: str | None = None,
     ) -> None:
         self._config = config
         self._provider = provider
         self._tool_registry = tool_registry
-        # Hybrid routing (D2): quick/standard missions run on the cheap model
-        # when one is configured; deep missions inherit the parent's model.
         self._weak_model = weak_model
 
     def get_schema(self) -> dict:
@@ -238,11 +188,6 @@ class ExploreTool(BaseTool):
 
         thoroughness = self._resolve_thoroughness(params.get("thoroughness"))
         budget = dict(EXPLORE_BUDGETS.get(thoroughness, EXPLORE_BUDGETS["standard"]))
-        # Fit the mission wall clock to the provider's measured latency: on a slow
-        # provider (TTFT 38-75s observed) the static quick=150s window let one
-        # hung leg burn the whole mission before the first tool turn. Floor the
-        # budget at 2 round trips + tool slack on the latest measured TTFT. This
-        # stays bounded because FIX A ceilings the stream legs it is derived from.
         ttft_ms = getattr(self._provider, "_last_ttft_ms", None)
         if ttft_ms:
             floor_s = min(
@@ -259,8 +204,6 @@ class ExploreTool(BaseTool):
                 )
                 budget["timeout_s"] = floor_s
 
-        # Cheap guards precede ANY spend — enrichment is a provider call, so it
-        # only happens after the budget window accepts a new mission.
         if _ledger.would_exceed(self._config.explore_token_budget):
             return ToolResult(
                 success=False,
@@ -282,6 +225,11 @@ class ExploreTool(BaseTool):
         if scoped_focus:
             mission_objective += f"\nCrewmate focus: {scoped_focus}"
 
+        if self._tool_registry is None:
+            return ToolResult(
+                success=False,
+                error="Explore tool unavailable: tool registry is not initialized.",
+            )
         orchestrator = CaptainOrchestrator(
             self._config,
             self._provider,
@@ -314,9 +262,6 @@ class ExploreTool(BaseTool):
                             data = _event.data
                             snapshot = dict(data) if isinstance(data, dict) else {}
                             if len(lifecycle) >= _LIFECYCLE_MAX_EVENTS:
-                                # Evict the oldest STATUS tick to make room; if
-                                # none exists, drop the oldest entry so terminal
-                                # kinds (spawn/complete/failed) are preserved.
                                 for i, (k, _) in enumerate(lifecycle):
                                     if k == str(EventKind.CREWMATE_STATUS):
                                         del lifecycle[i]
@@ -335,8 +280,6 @@ class ExploreTool(BaseTool):
             logger.error("Explore mission failed: %s", e)
             return ToolResult(
                 success=False,
-                # Even a crashed mission reports actionably — mirrors WP2/WP3
-                # philosophy: never an empty, context-free failure.
                 output=f"[explore] failed\nError: {e}",
                 metadata=self._with_orchestration(
                     self._metadata(
@@ -385,13 +328,8 @@ class ExploreTool(BaseTool):
         meta = self._with_orchestration(meta, lifecycle, last_orch_data)
         return ToolResult(success=ok, output=self._render(result), metadata=meta)
 
-    # ------------------------------------------------------------------ #
-    # helpers                                                             #
-    # ------------------------------------------------------------------ #
 
     def _should_enrich(self, objective: str) -> bool:
-        """Deep Research instruction-builder pattern, deterministic gate (D-dec):
-        enrich only short, vague objectives. Detailed briefs pass through."""
         if not self._weak_model or len(objective) >= ENRICH_SKIP_MIN_CHARS:
             return False
         lowered = objective.lower()
@@ -437,11 +375,6 @@ class ExploreTool(BaseTool):
     def _build_definition(
         self, params: dict[str, Any], thoroughness: str
     ) -> tuple[AgentDefinition, str]:
-        """Apogee by default; custom crewmate from runtime params when given.
-
-        Hybrid model routing (D2): cheap model for quick/standard, parent's
-        model for deep — unless the custom crewmate pins its own model.
-        """
         routed_model = None if thoroughness == "deep" else self._weak_model
         custom = params.get("crewmate")
         if isinstance(custom, dict) and any(
@@ -461,12 +394,6 @@ class ExploreTool(BaseTool):
         lifecycle: list[tuple[str, dict[str, Any]]],
         last_orch_data: dict[str, Any] | None,
     ) -> dict:
-        """Attach the mission's captain-level lifecycle to tool metadata.
-
-        ``orchestration_events`` carries the FULL ordered lifecycle so the
-        executor can replay it on the wire; ``orchestration_event`` preserves
-        the legacy single-last-snapshot key for any consumer that reads it.
-        """
         if lifecycle:
             meta["orchestration_events"] = [
                 {"kind": kind, "data": dict(data)} for kind, data in lifecycle
@@ -516,7 +443,6 @@ class ExploreTool(BaseTool):
 
     @staticmethod
     def _render(result: Any) -> str:
-        """Bounded, structured report for the parent context (S2 <= ~2 KB)."""
         lines: list[str] = []
         status_label = "completed" if result.status in ("completed", "cached") else result.status
         lines.append(f"[explore] {status_label}")

@@ -51,7 +51,7 @@ class _FakeProvider(BaseProvider):
 class _FakeMessageRepo:
     def __init__(self, messages: list[Message]):
         self.messages = messages
-        self.limit = None
+        self.limit: int | None = None
 
     async def get_by_session(self, session_id: str, limit: int = 50) -> list[Message]:
         self.limit = limit

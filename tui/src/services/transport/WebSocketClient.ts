@@ -54,9 +54,9 @@ export interface SessionSummary {
 export interface PromptAttachment {
   path: string;
   name?: string;
-  /** 'file' | 'folder' — defaults to 'file' when absent. */
+
   kind?: 'file' | 'folder';
-  /** Size in bytes when known. */
+
   size?: number;
 }
 
@@ -331,6 +331,20 @@ export class WebSocketClient {
 
   cancelPrompt(sessionId: string): Promise<{ cancelled: boolean }> {
     return this.send('prompt.cancel', { session_id: sessionId });
+  }
+
+  permissionRespond(
+    sessionId: string,
+    requestId: string,
+    decision: 'allow' | 'deny',
+    remember: boolean = false,
+  ): Promise<{ resolved: boolean; decision: 'allow' | 'deny'; remember: boolean }> {
+    return this.send('permission.respond', {
+      session_id: sessionId,
+      request_id: requestId,
+      decision,
+      remember,
+    });
   }
 
   contextCompact(sessionId: string): Promise<{ summary: string; cleared: number }> {

@@ -4,21 +4,32 @@ from pathlib import Path
 
 import pytest
 
-from server.agents.loop import AgentLoop
+from server.agents.simple_loop import SimpleLoop as AgentLoop
 from server.config.settings import AppSettings
 from server.domain.events import EventKind
 from server.domain.message import Message
+from server.providers.base import BaseProvider
 
 
-class FakeProvider:
-    name = "fake"
-    model = "fake-model"
+class FakeProvider(BaseProvider):
+    def __init__(self) -> None:
+        super().__init__("fake", "fake-model")
 
     def count_tokens(self, text: str, model: str | None = None) -> int:
         return max(1, len(text) // 4)
 
     async def complete(self, request, tools=None):
         return "Objective\n- completed compaction summary"
+
+    async def stream(self, messages, tools=None, tool_choice=None, response_format=None):
+        if False:
+            yield ("", None)
+
+    async def validate(self) -> bool:
+        return True
+
+    async def list_models(self) -> list[str]:
+        return ["fake-model"]
 
 
 class TestCompactionUIEvents:
@@ -177,12 +188,22 @@ class TestCompactionUIEvents:
         assert "failed" not in ended.data
 
 
-class _FailingProvider:
-    name = "fake-fail"
-    model = "fake-model"
+class _FailingProvider(BaseProvider):
+    def __init__(self) -> None:
+        super().__init__("fake-fail", "fake-model")
 
     def count_tokens(self, text: str, model: str | None = None) -> int:
         return max(1, len(text) // 4)
 
     async def complete(self, request, tools=None):
         raise RuntimeError("simulated provider outage")
+
+    async def stream(self, messages, tools=None, tool_choice=None, response_format=None):
+        if False:
+            yield ("", None)
+
+    async def validate(self) -> bool:
+        return True
+
+    async def list_models(self) -> list[str]:
+        return ["fake-model"]

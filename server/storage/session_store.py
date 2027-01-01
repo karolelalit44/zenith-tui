@@ -1,10 +1,3 @@
-"""File-backed session/message/checkpoint/sync-event repositories.
-
-All state lives in ONE append-only JSONL per session (see
-``session_file`` for the record format). Repository APIs are unchanged
-from the previous per-session-directory design; only the on-disk model
-changed.
-"""
 
 from __future__ import annotations
 
@@ -44,9 +37,8 @@ def _require_fields(home: StorageHome, session_id: str) -> dict:
         raise ValueError(f"Session {session_id} not found")
     return snap["fields"]
 
-
-# ── sessions ──────────────────────────────────────────────────────────
-
+async def _load_snapshot(home: StorageHome, session_id: str) -> dict | None:
+    return await asyncio.to_thread(load_snapshot, home, session_id)
 
 class FileSessionRepository:
     def __init__(self, home: StorageHome):
@@ -64,15 +56,16 @@ class FileSessionRepository:
         return session
 
     async def get(self, session_id: str) -> Session | None:
-        snap = await asyncio.to_thread(load_snapshot, self.home, session_id)
+        snap = await _load_snapshot(self.home, session_id)
         return to_session(snap["fields"]) if snap else None
 
     async def set_model(self, session_id: str, model: str | None) -> bool:
         async with self.home.lock:
-            if locate(self.home, session_id) is None:
+            path = locate(self.home, session_id)
+            if path is None:
                 return False
             append_jsonl_sync(
-                locate(self.home, session_id),  # type: ignore[arg-type]
+                path,
                 {"t": "meta", "patch": {"model": model, "updated_at": _now()}},
             )
             return True
@@ -85,14 +78,17 @@ class FileSessionRepository:
             current = fields.get("metadata")
             merged = dict(current) if isinstance(current, dict) else {}
             merged.update(updates)
+            path = locate(self.home, session_id)
+            if path is None:
+                return None
             append_jsonl_sync(
-                locate(self.home, session_id),  # type: ignore[arg-type]
+                path,
                 {"t": "meta", "patch": {"metadata": merged, "updated_at": _now()}},
             )
             return merged
 
     async def get_metadata(self, session_id: str) -> dict | None:
-        snap = await asyncio.to_thread(load_snapshot, self.home, session_id)
+        snap = await _load_snapshot(self.home, session_id)
         if snap is None:
             return None
         md = snap["fields"].get("metadata")
@@ -190,7 +186,7 @@ class FileSessionRepository:
     async def find_latest_with_plan(self) -> Session | None:
         for path in iter_session_files(self.home):
             sid = path.stem
-            snap = await asyncio.to_thread(load_snapshot, self.home, sid)
+            snap = await _load_snapshot(self.home, sid)
             if snap is None:
                 continue
             fields = snap["fields"]
@@ -212,13 +208,15 @@ class FileSessionRepository:
 
     async def add_tokens(self, session_id: str, tokens: int, cost: float = 0.0) -> Session | None:
         # Serialized RMW of the counter snapshot so concurrent updates
-        # cannot lose increments.
         async with self.home.lock:
             fields = await asyncio.to_thread(_require_fields_safe, self.home, session_id)
             if fields is None:
                 return None
             stats = stats_record(fields, bump_tokens=tokens, bump_cost=cost)
-            append_jsonl_sync(locate(self.home, session_id), stats)  # type: ignore[arg-type]
+            path = locate(self.home, session_id)
+            if path is None:
+                return None
+            append_jsonl_sync(path, stats)
             merged = dict(fields)
             for key in (
                 "message_count",
@@ -231,15 +229,9 @@ class FileSessionRepository:
             merged["updated_at"] = stats["updated_at"]
         return to_session(merged)
 
-    list = list_all  # alias kept from the DB repository
-
-
 def _require_fields_safe(home: StorageHome, session_id: str) -> dict | None:
     snap = load_snapshot(home, session_id)
     return snap["fields"] if snap else None
-
-
-# ── messages ──────────────────────────────────────────────────────────
 
 
 class FileMessageRepository:
@@ -272,7 +264,7 @@ class FileMessageRepository:
 
 
     async def get_by_session(self, session_id: str, limit: int = 50) -> list[Message]:
-        snap = await asyncio.to_thread(load_snapshot, self.home, session_id)
+        snap = await _load_snapshot(self.home, session_id)
         if snap is None:
             return []
         lines = snap["messages"]
@@ -280,10 +272,21 @@ class FileMessageRepository:
         return [self._from_line(r) for r in selected]
 
     async def count_tokens(self, session_id: str) -> int:
-        snap = await asyncio.to_thread(load_snapshot, self.home, session_id)
+        snap = await _load_snapshot(self.home, session_id)
         if snap is None:
             return 0
         return sum(int(r.get("token_count", 0)) for r in snap["messages"])
+
+    async def get_compaction_archives(
+        self, session_id: str, limit: int = 50
+    ) -> list[dict]:
+        snap = await _load_snapshot(self.home, session_id)
+        if snap is None:
+            return []
+        archives = snap.get("compactions", [])
+        if limit:
+            archives = archives[-limit:]
+        return [dict(archive) for archive in archives]
 
 
     async def compact_history(self, session_id: str, metadata: dict, delete_ids: list[str]) -> int:
@@ -324,6 +327,26 @@ class FileMessageRepository:
                     continue
                 kept.append(rec)
             if deleted or metadata is not None:
+                if deleted:
+                    archived_messages = [
+                        rec
+                        for rec in records
+                        if rec.get("t") == "msg" and rec.get("id") in doomed
+                    ]
+                    kept.append(
+                        {
+                            "t": "compaction",
+                            "id": f"cmp_{_uuid.uuid4().hex}",
+                            "created_at": _now(),
+                            "summary": str((metadata or {}).get("summary") or ""),
+                            "deleted_ids": [
+                                str(rec.get("id"))
+                                for rec in archived_messages
+                                if rec.get("id")
+                            ],
+                            "messages": archived_messages,
+                        }
+                    )
                 kept.append({"t": "meta", "patch": {"metadata": metadata, "updated_at": _now()}})
                 user_left = sum(1 for r in kept if r.get("t") == "msg" and r.get("role") == "user")
                 base = dict(fields)
@@ -368,9 +391,6 @@ class FileMessageRepository:
         return touched
 
 
-# ── checkpoints (latest-wins record inside the same file) ─────────────
-
-
 class FileCheckpointRepository:
     def __init__(self, home: StorageHome):
         self.home = home
@@ -400,12 +420,9 @@ class FileCheckpointRepository:
         return cid
 
     async def get_latest(self, session_id: str) -> dict | None:
-        snap = await asyncio.to_thread(load_snapshot, self.home, session_id)
+        snap = await _load_snapshot(self.home, session_id)
         cp = snap["checkpoint"] if snap else None
         return dict(cp) if isinstance(cp, dict) else None
-
-
-# ── sync events ───────────────────────────────────────────────────────
 
 
 class FileSyncEventRepository:
@@ -424,7 +441,8 @@ class FileSyncEventRepository:
         }
 
     def _next_sequence_locked(self, session_id: str) -> int:
-        seqs = [int(r.get("sequence", 0)) for r in load_snapshot_sync_syncs(self.home, session_id)]
+        snap = load_snapshot(self.home, session_id)
+        seqs = [int(r.get("sequence", 0)) for r in (snap["syncs"] if snap else [])]
         return (max(seqs) if seqs else 0) + 1
 
     async def record(
@@ -438,8 +456,11 @@ class FileSyncEventRepository:
         eid = str(_uuid.uuid4())
         async with self.home.lock:
             seq = sequence if sequence is not None else self._next_sequence_locked(session_id)
+            path = locate(self.home, session_id)
+            if path is None:
+                raise ValueError(f"Session {session_id} not found")
             append_jsonl_sync(
-                locate(self.home, session_id),  # type: ignore[arg-type]
+                path,
                 {
                     "t": "sync",
                     "id": eid,
@@ -453,14 +474,14 @@ class FileSyncEventRepository:
         return eid
 
     async def get_since(self, session_id: str, sequence: int = 0) -> list[dict]:
-        snap = await asyncio.to_thread(load_snapshot, self.home, session_id)
+        snap = await _load_snapshot(self.home, session_id)
         syncs = snap["syncs"] if snap else []
         rows = [self._from_line(r) for r in syncs if int(r.get("sequence", 0)) > sequence]
         rows.sort(key=lambda d: d["sequence"])
         return rows
 
     async def get_latest_sequence(self, session_id: str) -> int:
-        snap = await asyncio.to_thread(load_snapshot, self.home, session_id)
+        snap = await _load_snapshot(self.home, session_id)
         syncs = snap["syncs"] if snap else []
         seqs = [int(r.get("sequence", 0)) for r in syncs]
         return max(seqs) if seqs else 0
@@ -476,8 +497,3 @@ class FileSyncEventRepository:
             kept = [r for r in records if r.get("t") != "sync"]
             if len(kept) != len(records):
                 rewrite_jsonl_atomic(path, kept)
-
-
-def load_snapshot_sync_syncs(home: StorageHome, session_id: str) -> list[dict]:
-    snap = load_snapshot(home, session_id)
-    return snap["syncs"] if snap else []

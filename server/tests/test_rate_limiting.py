@@ -19,7 +19,7 @@ import asyncio
 import pytest
 
 from server.agents.llm_stream import stream_completion
-from server.agents.loop import AgentLoop
+from server.agents.simple_loop import SimpleLoop as AgentLoop
 from server.domain.errors import RateLimitError
 from server.domain.events import EventKind
 from server.providers.base import BaseProvider

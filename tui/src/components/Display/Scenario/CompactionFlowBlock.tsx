@@ -26,7 +26,6 @@ const PHASE_LABEL: Record<CompactionPhase, string> = {
   failed: 'Unable to safely compact context',
 };
 
-/** Phase accent color for the live status row. */
 function phaseColor(phase: CompactionPhase, themeColors: Theme['colors']): string {
   switch (phase) {
     case 'compacting':
@@ -57,25 +56,10 @@ function pluralize(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
-/**
- * One continuous status component for the whole context-compaction lifecycle.
- *
- * Renders a single evolving "Compaction" card (never duplicate rows): the
- * backend emits `context_compaction_started` / `context_compacted` /
- * `context_compaction_ended` which the ScenarioRenderer folds into one
- * `ContextCompactionFlowEvent`. The card advances Preparing → Preserving →
- * Compacting → Verifying → Ready, or shows a calm failure state that leaves
- * the conversation untouched. On completion it becomes a summary card with the
- * before/after token transition, the preserved-context breakdown, and the
- * human-readable compaction summary emitted by the backend.
- */
 export const CompactionFlowBlock: React.FC<CompactionFlowBlockProps> = React.memo(({ event, context }) => {
   const { theme } = useTheme();
   const historical = context?.isHistorical ?? false;
 
-  // Measure elapsed time from first render → terminal phase so the card can
-  // show its real runtime. Historical renders (already-committed turns) mount
-  // straight into the ready state, so their duration is omitted.
   const startRef = useRef(Date.now());
   const endRef = useRef<number | null>(null);
   useEffect(() => {
@@ -96,7 +80,6 @@ export const CompactionFlowBlock: React.FC<CompactionFlowBlockProps> = React.mem
 
   const modelLabel = '';
 
-  // Token transition line shared between the live progress row and the summary.
   const transitionStr =
     typeof event.beforeTokens === 'number' && typeof event.afterTokens === 'number'
       ? `${formatTokenCount(event.beforeTokens)} → ${formatTokenCount(event.afterTokens)} tokens`
@@ -108,8 +91,6 @@ export const CompactionFlowBlock: React.FC<CompactionFlowBlockProps> = React.mem
       ? `saved ${formatTokenCount(event.tokensSaved)} tokens`
       : null;
 
-  // Trigger comes from the wire (`automatic` | `manual`); the TUI-invoked
-  // path is manual, so an absent trigger falls back to the manual label.
   const triggerLabel = event.trigger ? (COMPACTION_TRIGGER_LABELS[event.trigger] ?? 'manual') : 'manual';
 
   const preserved =
@@ -129,7 +110,7 @@ export const CompactionFlowBlock: React.FC<CompactionFlowBlockProps> = React.mem
 
   return (
     <Box flexDirection="column" width="100%" marginBottom={1} paddingX={1}>
-      {/* ── Card header: branded, model, runtime ── */}
+      {}
       <Box flexDirection="row" alignItems="center" width="100%" flexWrap="nowrap">
         <Text color={theme.colors.status.info} bold>
           ▣ Compaction
@@ -185,7 +166,7 @@ export const CompactionFlowBlock: React.FC<CompactionFlowBlockProps> = React.mem
         </>
       ) : event.status === 'skipped' && !event.failed ? (
         <>
-          {/* ── Skipped: backend reported nothing was compacted (no fake success) ── */}
+          {}
           <Box flexDirection="row" alignItems="center" paddingLeft={2} marginTop={0}>
             <Box width={2} flexShrink={0}>
               <Text color={theme.colors.status.info} bold>
@@ -202,21 +183,21 @@ export const CompactionFlowBlock: React.FC<CompactionFlowBlockProps> = React.mem
         </>
       ) : (
         <>
-          {/* ── Completion banner: trigger + token transition ── */}
+          {}
           <Box paddingLeft={2} marginTop={0}>
             <Text color={theme.colors.status.success} bold wrap="truncate-end">
               ⨳ Context compacted ({triggerLabel}) · {[transitionStr, savedStr].filter(Boolean).join(' · ')} ⨳
             </Text>
           </Box>
 
-          {/* ── Human-readable summary body (structured markdown) ── */}
+          {}
           {event.summary ? (
             <Box paddingLeft={2} marginTop={0} flexDirection="column">
               <TerminalMarkdown content={event.summary} />
             </Box>
           ) : null}
 
-          {/* ── Preserved context breakdown ── */}
+          {}
           {preservedStr ? (
             <Box paddingLeft={2} marginTop={0}>
               <Text color={theme.colors.text.dim} wrap="truncate-end">

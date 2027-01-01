@@ -26,7 +26,7 @@ export interface EventRenderContext {
   gitBranch?: string;
   maxDynamicLines?: number;
   scrollOffset?: number;
-  /** Global ctrl+e signal: expands every truncated warning/error message. */
+
   expandedWarnings?: boolean;
 }
 
@@ -59,7 +59,6 @@ class ComponentRegistry {
     this.register('captain_orchestration', CaptainOrchestratorBlock as EventComponentType);
     this.register('todo_board', TodoBoardBlock as EventComponentType);
     this.register('context_compaction_flow', CompactionFlowBlock as EventComponentType);
-    // Session/context/token housekeeping events render as dim status lines.
     this.register('session_created', SessionStatusLine as EventComponentType);
     this.register('session_resumed', SessionStatusLine as EventComponentType);
     this.register('session_state_changed', SessionStatusLine as EventComponentType);

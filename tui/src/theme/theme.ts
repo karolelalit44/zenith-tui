@@ -3,13 +3,8 @@ import type { Theme } from './types';
 
 export type { Theme };
 
-/**
- * Single source of truth for every theme palette is `themes.json`; this module
- * only types it and derives UI-facing helpers. Never add color literals here.
- */
 const typedThemes = themesJson as Record<string, Theme>;
 
-/** Fail loudly at startup if a palette in themes.json drifts from the Theme shape. */
 function assertThemeShape(id: string, t: Theme): void {
   const groups: unknown[] = [
     t.colors.bg,
@@ -52,7 +47,6 @@ function themeDisplayName(id: string): string {
     .join(' ');
 }
 
-/** Theme picker entries derived from the themes registry — never duplicated. */
 export const themeOptions: ThemeOption[] = Object.entries(themes).map(([id, theme]) => ({
   id,
   name: themeDisplayName(id),

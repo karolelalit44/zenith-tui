@@ -31,10 +31,6 @@ function hasRealReasoning(event: ThinkingEvent): boolean {
   });
 }
 
-/**
- * Static bright Zenith core for completed telemetry. No animation
- * subscription, so historical/completed blocks never re-render on tick.
- */
 const ZenithStaticGlyph: React.FC<{ suffix: string }> = React.memo(({ suffix }) => {
   const { theme } = useTheme();
   return (
@@ -47,12 +43,6 @@ const ZenithStaticGlyph: React.FC<{ suffix: string }> = React.memo(({ suffix }) 
 
 ZenithStaticGlyph.displayName = 'ZenithStaticGlyph';
 
-/**
- * Breathing pulse reticle for live deliberation:
- *   ✣ (dim) → ✳ (normal) → ⨳ (BRIGHT core) → ✳ (normal), repeat.
- * Isolating useAnimationTick() here keeps the 100ms re-render storm to the
- * live blocks instead of every historical ThinkingBlock.
- */
 const ZenithPulseGlyph: React.FC<{ suffix: string }> = ({ suffix }) => {
   const { theme } = useTheme();
   const tick = useAnimationTick();
@@ -73,8 +63,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(({ event, 
   const { columns } = useTerminalDimensions();
   const termCols = columns || process.stdout.columns || 80;
 
-  // In Calm Mode or when explicitly toggled via ctrl+h / /think,
-  // reasoning renders as a compact, single-line telemetry chip.
   const liveAutoCollapse = context?.isRunning === true && context?.isHistorical !== true;
   const isCollapsed = isCalm || context?.thinkingCollapsed === true || liveAutoCollapse;
 
@@ -82,18 +70,9 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(({ event, 
     return null;
   }
 
-  // Live turns breathe: the reticle pulses for the live turn so the
-  // ✣→✳→⨳ transformation is actually visible — partial streaming alone is
-  // too brief to ever see. Only the latest thinking block animates; already
-  // reasoned blocks hold the static bright core ⨳ like history does.
-  // The Deliberating/Deliberated text still follows the partial flag.
   const isLive = context?.isRunning !== false && context?.isHistorical !== true;
   const isStreaming = event.partial === true && isLive;
   const isLatestThinking = (() => {
-    // Without the turn list we cannot prove this is the latest block: pulse
-    // only while streaming (at most one block streams at a time). Callers
-    // must pass turnEvents (ScenarioRenderer does) for the live breath to
-    // extend beyond the partial window on exactly the latest block.
     if (!turnEvents) return event.partial === true;
     if (turnEvents.length === 0) return true;
     for (let i = turnEvents.length - 1; i >= 0; i -= 1) {
@@ -128,9 +107,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(({ event, 
     </Box>
   );
 
-  // Preview is truncated in JS with an explicit ellipsis so it never gets hard-clipped
-  // mid-word at the terminal edge (Ink's truncate-end needs a known Text width, which
-  // flex siblings don't reliably provide inside `nowrap` rows).
   const headerLabel = isStreaming ? 'Thinking' : durationStr ? `Thought for ${durationStr}` : 'Thought';
   const headerLen = 2 + headerLabel.length;
   const collapsedRowWidth = Math.max(30, termCols - 2);

@@ -26,6 +26,7 @@ class BaseProvider(ABC):
         self.model = model
         self.max_tokens = max_tokens
         self.temperature = temperature
+        self._retry_notice = False
 
     @abstractmethod
     async def complete(self, messages: list[dict], tools: list[dict] | None = None) -> str: ...
@@ -96,13 +97,6 @@ class ModelInfo(BaseModel):
 
 
 class ModelCapabilities(BaseModel):
-    """Unified, provider-agnostic model capability set (codex ``ModelInfo`` /
-    opencode catalog intent).
-
-    Downstream modules (context, thinking/reasoning, markdown render) may code
-    against this contract instead of poking at raw catalog dicts. All fields
-    default to safe/unset values so a missing catalog entry degrades cleanly.
-    """
 
     thinking: bool = False
     vision: bool = False
@@ -114,14 +108,6 @@ class ModelCapabilities(BaseModel):
 def model_capabilities_from_catalog(
     provider_name: str, model_id: str, catalog: dict | None = None
 ) -> ModelCapabilities:
-    """Resolve a ``ModelCapabilities`` for a model from the provider catalog.
-
-    Purely functional and additive: unknown/missing entries fall back to the
-    defaults on ``ModelCapabilities``. The catalog shape is
-    ``catalog["providers"][name]["models"][...]["model_capabilities"]`` (a dict
-    of capability-name -> bool), exactly as zenith's catalog already encodes
-    ``thinking`` / ``supports_temperature`` / ``function_calling`` today.
-    """
     if catalog is None:
         try:
             from server.storage import load_catalog

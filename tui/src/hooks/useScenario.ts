@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { LIVE_PROGRESS_EVENT_ID } from '../constants/events';
 import { backendScenarioProvider } from '../services/transport/BackendScenarioProvider';
 import { wsClient } from '../services/transport/WebSocketClient';
 import type {
@@ -13,6 +12,8 @@ import type {
   TurnManifestEvent,
 } from '../types/scenario';
 import { resolvePendingToolStep, upsertEvent } from '../utils/eventUpsert';
+
+const LIVE_PROGRESS_EVENT_ID = 'evt_progress_live';
 
 export interface UseScenarioReturn {
   events: ScenarioEvent[];
@@ -67,8 +68,6 @@ export function useScenario(): UseScenarioReturn {
     (base: ScenarioEvent[], queue: { event: ScenarioEvent; index: number }[]): ScenarioEvent[] => {
       const next = base.slice();
       for (const { event, index } of queue) {
-        // Reasoning streams as partial thinking events; they grow the LAST
-        // block in place instead of stacking a new block per delta.
         if (event.kind === 'thinking' && next.length > 0) {
           const last = next[next.length - 1];
           const lastIsPartialThinking = last.kind === 'thinking' && (last as ThinkingEvent).partial === true;
@@ -78,8 +77,6 @@ export function useScenario(): UseScenarioReturn {
             continue;
           }
         }
-        // In-place upsert on the single isolated copy: id match, then index-hint
-        // slot, then append. Avoids a fresh [...events] allocation per event.
         const existingIndex = next.findIndex((e) => Boolean(e.id) && e.id === event.id);
         if (existingIndex >= 0) {
           next[existingIndex] = event;
@@ -124,9 +121,6 @@ export function useScenario(): UseScenarioReturn {
   const handleEvent = useCallback(
     (event: ScenarioEvent, index: number) => {
       if (event.kind === 'progress') {
-        // Backend emits a fresh snapshot per tool step with a unique rpc id;
-        // rewriting to one stable id collapses them into a single live card
-        // that upsert replaces in place (no stacked duplicate cards).
         event = { ...event, id: LIVE_PROGRESS_EVENT_ID };
         const prev = eventsRef.current;
         const existing = prev.find((e) => e.id === LIVE_PROGRESS_EVENT_ID);
@@ -420,7 +414,6 @@ export function useScenario(): UseScenarioReturn {
       }
     }
 
-    // Real RPC: stream the backend's compaction events live.
     runnerRef.current = backendScenarioProvider.executeCompaction(sessionIdRef.current, handleEvent, handleComplete);
 
     if (abortRequestedRef.current) {

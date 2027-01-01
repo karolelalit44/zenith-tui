@@ -1,14 +1,3 @@
-"""Cached workspace statistics used to steer exploration.
-
-Provides a cheap, ignore-aware file count and top-level directory map for the
-active workspace. Consumers:
-
-- ``bash`` recursion guard: estimates the blast radius of whole-tree commands
-  *before* executing them, so unbounded enumerations fail fast with guidance
-  instead of dumping megabytes into the context.
-- Future context seeding / explore delegation.
-
-"""
 
 from __future__ import annotations
 
@@ -76,13 +65,11 @@ def _scan(root: Path) -> WorkspaceStats:
                 stats.top_level[top] = stats.top_level.get(top, 0) + 1
             else:
                 stats.truncated = True
-        # Depth-first via stack; reversed keeps alphabetical order stable.
         stack.extend(reversed(dirs))
     return stats
 
 
 def get_workspace_stats(root: str | Path, force_refresh: bool = False) -> WorkspaceStats:
-    """Return cached stats for ``root``, rebuilding when stale or missing."""
     key = str(Path(root).resolve())
     now = time.monotonic()
     with _LOCK:

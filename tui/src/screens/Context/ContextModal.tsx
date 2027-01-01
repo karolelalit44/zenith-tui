@@ -1,11 +1,11 @@
 import { Box, Text, useInput } from 'ink';
 import React from 'react';
 import { ModalFooter } from '../../components/ui/ModalFooter';
-import { RoundedBox } from '../../components/ui/RoundedBox';
+import { RoundedBox } from '../../components/ui/RoundedBox/RoundedBox';
 import type { ContextInfoSnapshot } from '../../hooks/useConversation';
 import { useProvider } from '../../hooks/useProvider';
 import { estimateTokensForEvents, formatTokenCount } from '../../services/api/tokenEstimationService';
-import { WORKSPACE_FILES } from '../../services/fileExplorer';
+import { collectWorkspaceFiles } from '../../services/fileExplorer';
 import { useTheme } from '../../theme/ThemeContext';
 import type { ScenarioEvent } from '../../types/scenario';
 
@@ -13,12 +13,12 @@ interface ContextModalProps {
   totalTokens: number;
   runningEvents?: ScenarioEvent[];
   onClose: () => void;
-  /** Cumulative run/API token usage (telemetry). */
+
   runTokens?: number;
   runPrompt?: number;
   runCompletion?: number;
   runEstimated?: boolean;
-  /** Latest composed-context occupancy snapshot; preferred over estimates. */
+
   contextInfo?: ContextInfoSnapshot | null;
 }
 
@@ -37,15 +37,11 @@ export const ContextModal: React.FC<ContextModalProps> = ({
 
   const activeModelId = activeProvider.config.model || activeProvider.meta.defaultModel;
   const activeModelInfo = activeProvider.meta.availableModels?.find((m) => m.id === activeModelId);
-  const maxTokens = activeModelInfo?.context_window || 200000;
+  const maxTokens = activeModelInfo?.context_window || 0;
 
-  // Composed-context occupancy only. Prefer the backend success snapshot; fall
-  // back to the live estimate solely for legacy runs that never reported it.
   const composedSnapshot = contextInfo && contextInfo.total > 0 ? contextInfo : null;
   const contextUsed = composedSnapshot ? composedSnapshot.used : totalTokens + estimateTokensForEvents(runningEvents);
   const contextTotal = composedSnapshot ? composedSnapshot.total : maxTokens;
-  // Raw occupancy ratio is kept before clamping so overflow (>100%) is
-  // surfaced explicitly instead of silently flattened to a full bar.
   const rawPercent = Math.round((contextUsed / Math.max(1, contextTotal)) * 100);
   const overflow = rawPercent > 100;
   const contextPercent = Math.min(100, Math.max(0, rawPercent));
@@ -60,7 +56,9 @@ export const ContextModal: React.FC<ContextModalProps> = ({
   const filledBlocks = Math.max(0, Math.min(totalBlocks, Math.round((contextPercent / 100) * totalBlocks)));
   const bar = '█'.repeat(filledBlocks) + '░'.repeat(totalBlocks - filledBlocks);
 
-  const sampleFiles = WORKSPACE_FILES.filter((f) => !f.isDir).slice(0, 7);
+  const sampleFiles = collectWorkspaceFiles()
+    .filter((f) => !f.isDir)
+    .slice(0, 7);
 
   const estimateFileTokens = (file: { sizeBytes?: number }): number => {
     if (typeof file.sizeBytes === 'number' && file.sizeBytes > 0) {

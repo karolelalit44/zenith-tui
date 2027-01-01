@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from server.agents.loop import AgentLoop
 from server.agents.prompt_executor import PromptExecutor
+from server.agents.simple_loop import SimpleLoop as AgentLoop
 from server.config.settings import AppSettings
 from server.domain.enums import ScenarioMode
 from server.domain.session import Session
@@ -16,7 +16,7 @@ class MockSummaryProvider(BaseProvider):
         super().__init__(name, model="mock-model", max_tokens=100, temperature=0.7)
 
     async def generate(self, messages: list[dict], **kwargs) -> ProviderResponse:
-        return ProviderResponse(content="Hello back!", raw_response={})
+        return ProviderResponse(content="Hello back!")
 
     async def complete(self, messages: list[dict], tools=None) -> str:
         return "Hello back!"

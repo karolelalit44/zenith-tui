@@ -23,33 +23,24 @@ from ..path_validator import not_found_error, path_rejection_error, validate_pat
 
 _OUTLINE_PATTERN = re.compile(
     r"^(?:"
-    r"\s*(?:async\s+)?def\s+[A-Za-z_0-9]+"  # Python def / async def
-    r"|\s*class\s+[A-Za-z_0-9]+"  # Python/JS/TS class
-    r"|\s*(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_0-9]+"  # JS/TS function
-    r"|\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z_0-9]+\s*=\s*(?:async\s*)?\("  # JS/TS arrow func
-    r"|\s*(?:export\s+)?(?:interface|type|enum)\s+[A-Za-z_0-9]+"  # TS types/interfaces
-    r"|\s*(?:pub\s+)?(?:fn|struct|enum|impl|trait)\s+[A-Za-z_0-9]+"  # Rust
-    r"|\s*func\s+(?:\([^)]+\)\s+)?[A-Za-z_0-9]+"  # Go func
-    r"|#{1,4}\s+.+"  # Markdown headings
+    r"\s*(?:async\s+)?def\s+[A-Za-z_0-9]+"
+    r"|\s*class\s+[A-Za-z_0-9]+"
+    r"|\s*(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_0-9]+"
+    r"|\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z_0-9]+\s*=\s*(?:async\s*)?\("
+    r"|\s*(?:export\s+)?(?:interface|type|enum)\s+[A-Za-z_0-9]+"
+    r"|\s*(?:pub\s+)?(?:fn|struct|enum|impl|trait)\s+[A-Za-z_0-9]+"
+    r"|\s*func\s+(?:\([^)]+\)\s+)?[A-Za-z_0-9]+"
+    r"|#{1,4}\s+.+"
     r")"
 )
 
 
 def _render_window(body: str, offset: int, shown: int, total_lines: int) -> tuple[str, bool]:
-    """Append the continuation notice when the window does not reach EOF."""
     truncated = shown > 0 and (offset + shown) < total_lines
     return (body + _page_notice(offset, shown, total_lines) if truncated else body, truncated)
 
 
 def _resolve_window(params: dict[str, Any]) -> tuple[int, int, str | None]:
-    """Validate and normalise the read window. Returns ``(offset, limit, error)``.
-
-    ``limit`` is bounded to ``[1, MAX_FILE_READ_LINES]``. The lower bound is the
-    part that matters: an unclamped negative limit reaches ``lines[offset:offset+limit]``
-    and Python reads that as a negative slice, silently returning the file minus
-    its last ``|limit|`` lines and reporting success. A bad window is a caller
-    error, so it is rejected with the corrected call rather than executed.
-    """
     raw_offset = params.get("offset")
     if raw_offset is None:
         raw_offset = 0
@@ -83,9 +74,11 @@ def _resolve_window(params: dict[str, Any]) -> tuple[int, int, str | None]:
         return (
             offset,
             0,
-            f"Invalid limit {limit}: limit must be >= 1 line. "
-            f"Omit 'limit' to read the default {DEFAULT_FILE_READ_LINES} lines, "
-            f"or pass offset to continue past this window.",
+            (
+                f"Invalid limit {limit}: limit must be >= 1 line. "
+                f"Omit 'limit' to read the default {DEFAULT_FILE_READ_LINES} lines, "
+                f"or pass offset to continue past this window."
+            ),
         )
     return offset, min(limit, MAX_FILE_READ_LINES), None
 
@@ -93,24 +86,6 @@ def _resolve_window(params: dict[str, Any]) -> tuple[int, int, str | None]:
 def _read_window(
     path: Path, offset: int, limit: int
 ) -> tuple[list[str] | None, int, bool]:
-    """``(selected_lines, total_lines, total_is_exact)`` for a window, read in bounded memory.
-
-    Only the requested window is retained. The line count is streamed alongside
-    it, so a 1GB log costs a fixed amount of memory rather than 1GB of resident
-    heap to return 250 lines.
-
-    Counting every line still means reading every byte, so past
-    ``_TOTAL_COUNT_BYTE_CAP`` the count stops and is reported as a lower bound
-    rather than as a precise figure. A model told "of 40000 total lines" will
-    page against that number; a model told an approximation will not, which is
-    the whole point of labelling it.
-
-    A trailing carriage return is stripped from each returned line so a CRLF
-    file reads as clean text, matching what the model was shown before the read
-    was made streaming. Leaving it in place would invite the model to copy a
-    literal ``\\r`` into ``old_content``, which is exactly the kind of invisible
-    character that makes a content-addressed edit fail on the second attempt.
-    """
     collected: list[str] = []
     seen = 0
     total = 0
@@ -132,23 +107,20 @@ def _read_window(
             scanned += len(chunk)
             pending += chunk.decode("utf-8", errors="replace")
             parts = pending.split("\n")
-            # The final element is either an incomplete line or the empty string
-            # when the chunk ended exactly on a newline. Either way it is not yet
-            # a countable line.
             pending = parts.pop()
             for line in parts:
                 total += 1
                 if offset <= seen < want_end:
-                    collected.append(line[:-1] if line.endswith("\r") else line)
+                    collected.append(line.removesuffix("\r"))
                 seen += 1
 
     if tail_is_line:
         total += 1
         if offset <= seen < want_end:
-            tail = pending[:-1] if pending.endswith("\r") else pending
+            tail = pending.removesuffix("\r")
             collected.append(tail)
 
-    past_end = offset >= total and total > 0
+    past_end = offset >= total > 0
     return (None if past_end else collected), total, exact
 
 
@@ -156,18 +128,6 @@ _LINE_PREFIX_RE = re.compile(r"^(\d+): ")
 
 
 def _split_lines(content: str) -> list[str]:
-    """Split file content into the lines a reader actually sees.
-
-    ``str.split("\\n")`` is the obvious implementation and it is wrong: a file
-    that ends with a newline yields a trailing empty element, so ``"a\\nb\\n"``
-    counts as three lines instead of two. Every newline-terminated file — which
-    is nearly all of them — would then over-report its length by one, and the
-    pagination hint computed from that count points one line past the end, where
-    the read returns nothing. The trailing element is an artefact of the
-    separator, not a line, so it is dropped.
-
-    An empty file has zero lines, not one.
-    """
     if not content:
         return []
     lines = content.split("\n")
@@ -177,19 +137,10 @@ def _split_lines(content: str) -> list[str]:
 
 
 _READ_CHUNK_BYTES = 64 * 1024
-# Past this size the line count stops being exact. The window itself is still
-# complete; only the denominator of the pagination hint becomes a lower bound.
 _TOTAL_COUNT_BYTE_CAP = 4 * 1024 * 1024
 
 
 def _page_notice(offset: int, shown: int, total_lines: int, exact: bool = True) -> str:
-    """The continuation hint appended to a partial read.
-
-    Every truncated read must end with the exact next call, otherwise the model
-    has no way to resume and will either re-read the same window or give up on
-    the file. Regenerated verbatim on the cached path so a cache hit is
-    indistinguishable from a cold read of the same range.
-    """
     next_offset = offset + shown
     return (
         f"\n\n... (Showing lines {offset + 1}-{next_offset} of {total_lines} total lines. "
@@ -200,12 +151,6 @@ def _page_notice(offset: int, shown: int, total_lines: int, exact: bool = True) 
 def _subslice_from_cached(
     cached_output: str, h_offset: int, offset: int, limit: int
 ) -> str | None:
-    """Extract a numbered sub-range from a cached formatted read output.
-
-    ``cached_output`` is the ``"{line}: {text}"`` numbered listing of a
-    previously read slice that started at ``h_offset`` (0-indexed). Returns the
-    numbered lines for ``[offset, offset+limit)`` if fully present, else None.
-    """
     requested = range(offset + 1, offset + limit + 1)
     selected: list[str] = []
     for line in cached_output.splitlines():
@@ -221,20 +166,12 @@ def _subslice_from_cached(
 
 
 def _first_meaningful_line(lines: list[str], start: int) -> str | None:
-    """Return the first non-empty, non-comment line after ``start`` (0-indexed).
-
-    Scans up to 8 lines ahead to find a docstring, return statement, or
-    assignment — anything that hints at the symbol's purpose without
-    requiring a full file_read.
-    """
     for j in range(start, min(start + 8, len(lines))):
         stripped = lines[j].strip()
         if not stripped or stripped.startswith("#"):
             continue
-        # Skip lines that are just another symbol definition (nested class/def)
         if _OUTLINE_PATTERN.match(stripped) and not stripped.startswith(('"""', "'''")):
             continue
-        # Truncate long preview lines
         if len(stripped) > 100:
             stripped = stripped[:97] + "..."
         return stripped
@@ -249,7 +186,7 @@ def _extract_file_outline(lines: list[str], rel_path: str) -> str:
             preview = stripped.strip()
             if len(preview) > 120:
                 preview = preview[:117] + "..."
-            purpose = _first_meaningful_line(lines, i)  # i is 0-indexed here (next line)
+            purpose = _first_meaningful_line(lines, i)
             entry = f"L{i:4d}: {preview}"
             if purpose and purpose != preview:
                 entry += f"\n       {purpose}"
@@ -387,12 +324,6 @@ class FileReadTool(BaseTool):
                     metadata={**dict(cached_entry.get("metadata") or {}), "from_cache": True},
                 )
 
-            # Sub-slice: the requested range may be fully contained within an
-            # already-cached, unchanged slice. Extract the numbered lines directly
-            # from the cached formatted output so no disk read is needed. The
-            # pagination state is rebuilt for the requested range rather than
-            # inherited from the covering one, because the two describe different
-            # windows of the file.
             if session_id:
                 covering = covering_slice_for(
                     session_id, str(resolved), offset, limit, mtime_ns=mtime_ns, size=size
@@ -425,11 +356,6 @@ class FileReadTool(BaseTool):
                                 },
                             )
 
-            # Read a bounded window straight off the disk instead of loading the
-            # file. A 1GB log must not become 1GB of resident memory to return
-            # 250 lines, and the previous whole-file read also meant the cost of
-            # a read scaled with the size of the file rather than the size of
-            # the answer.
             window, total_lines, total_exact = _read_window(resolved, offset, limit)
             if window is None:
                 return ToolResult(
@@ -443,8 +369,6 @@ class FileReadTool(BaseTool):
                 )
 
             if params.get("outline", False):
-                # An outline is a whole-file view, so it cannot come from a
-                # bounded window; fall back to a full read for this one case.
                 outline_text = _extract_file_outline(
                     _split_lines(resolved.read_text(encoding="utf-8", errors="replace")),
                     rel_path,
@@ -482,7 +406,7 @@ class FileReadTool(BaseTool):
                 capped_lines.append(l)
 
             max_read_bytes = 50 * 1024
-            selected = []
+            selected: list[str] = []
             cur_bytes = 0
             truncated_by_bytes = False
             for l in capped_lines:
